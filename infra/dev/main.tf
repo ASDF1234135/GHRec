@@ -57,3 +57,11 @@ output "data_bucket" {
 output "ecr_repository_url" {
   value = module.data_platform.ecr_repository_url
 }
+
+output "mlflow_ecr_repository_url" {
+  value = one(module.mlflow[*].ecr_repository_url)
+}
+
+output "mlflow_url" {
+  value = one(module.mlflow[*].mlflow_url)
+}

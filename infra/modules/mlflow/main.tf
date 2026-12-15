@@ -11,7 +11,7 @@ variable "prefix" {
 }
 
 variable "image" {
-  description = "ECR image of the MLflow server (repository_url:tag)"
+  description = "ECR image of the MLflow server (repository_url:tag). Empty = create only the repo, secrets and roles."
   type        = string
 }
 
@@ -97,7 +97,10 @@ resource "aws_iam_role_policy" "instance" {
   })
 }
 
+# Needs the pushed image and the secret values, so it is created on the second apply (image set).
 resource "aws_apprunner_service" "mlflow" {
+  count        = var.image == "" ? 0 : 1
+  depends_on   = [aws_iam_role_policy.instance, aws_iam_role_policy_attachment.build]
   service_name = "${var.prefix}-mlflow"
 
   source_configuration {
@@ -135,7 +138,7 @@ resource "aws_apprunner_service" "mlflow" {
 }
 
 output "mlflow_url" {
-  value = "https://${aws_apprunner_service.mlflow.service_url}"
+  value = one([for s in aws_apprunner_service.mlflow : "https://${s.service_url}"])
 }
 
 output "ecr_repository_url" {

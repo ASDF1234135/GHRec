@@ -4,12 +4,16 @@
 # MLflow 3 rejects unknown Host headers by default; the App Runner hostname is not known until after creation, so
 # default to "*" (every route is behind basic auth anyway). Set MLFLOW_ALLOWED_HOSTS to your hostname to tighten it.
 set -eu
+# the ini is read with configparser interpolation: a literal % (e.g. %40 in a URI) must be written as %%
+esc() { printf '%s' "$1" | sed 's/%/%%/g'; }
+db_uri=$(esc "${BACKEND_STORE_URI}")
+admin_password=$(esc "${MLFLOW_ADMIN_PASSWORD}")
 cat > /tmp/basic_auth.ini <<INI
 [mlflow]
 default_permission = NO_PERMISSIONS
-database_uri = ${BACKEND_STORE_URI}
+database_uri = ${db_uri}
 admin_username = admin
-admin_password = ${MLFLOW_ADMIN_PASSWORD}
+admin_password = ${admin_password}
 authorization_function = mlflow.server.auth:authenticate_request_basic_auth
 INI
 export MLFLOW_AUTH_CONFIG_PATH=/tmp/basic_auth.ini

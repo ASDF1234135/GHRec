@@ -148,8 +148,8 @@ resource "aws_ecs_task_definition" "daily" {
     name      = "daily"
     image     = var.image
     essential = true
-    # pull data -> ingest yesterday -> refresh repo metadata -> feature tables -> push data. Any failure stops the chain.
-    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.enrich --root /data --limit 5000 && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push"]
+    # pull data -> ingest yesterday -> push (so a later failure cannot lose the day) -> refresh repo metadata -> feature tables -> push data. Any failure stops the chain.
+    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.enrich --root /data --limit 5000 && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push"]
     environment = [
       { name = "DATA_BUCKET", value = aws_s3_bucket.data.bucket },
       { name = "DATA_ROOT", value = "/data" },

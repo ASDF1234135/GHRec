@@ -1,6 +1,7 @@
-import gzip, json
+import configparser, gzip, json, os, shutil, subprocess
 from datetime import date
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 
@@ -259,3 +260,15 @@ def test_training_logs_to_mlflow(tmp_path, monkeypatch):
     assert r.data.tags["snapshot"] == res["snapshot"] and r.data.tags["promoted"] == "True"
     assert abs(r.data.metrics["challenger_e2e_ndcg_at_10"] - res["challenger"]["e2e_ndcg@10"]) < 1e-9
     assert [a.path for a in client.list_artifacts(r.info.run_id)] == ["champion.pkl"]
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+def test_mlflow_entrypoint_keeps_percent_signs(tmp_path):
+    # run the real script with a stub mlflow, then read the ini the way MLflow does
+    src = (Path(__file__).parents[1] / "mlflow/entrypoint.sh").read_text().replace("/tmp/", f"{tmp_path.as_posix()}/")
+    uri, pw = "postgresql://u:p%40ss@h/db", "pa%ss%%word-long"
+    subprocess.run(["sh", "-c", "mlflow() { :; }\n" + src.replace("\nexec mlflow", "\nmlflow")], check=True,
+                   env={**os.environ, "BACKEND_STORE_URI": uri, "MLFLOW_ADMIN_PASSWORD": pw, "ARTIFACT_ROOT": "s3://b/a"})
+    ini = configparser.ConfigParser()
+    ini.read(tmp_path / "basic_auth.ini")
+    assert ini["mlflow"]["database_uri"] == uri and ini["mlflow"]["admin_password"] == pw

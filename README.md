@@ -29,7 +29,7 @@ MODEL_PATH=artifacts/real/champion.pkl uvicorn service.app:app   # needs ".[serv
 | MLflow server image | `mlflow/` |
 | AWS (Terraform) | `infra/modules/{data_platform,mlflow}`, `infra/{dev,prod}` |
 
-Daily job (ECS Fargate, EventBridge Scheduler, 03:00 UTC): pull S3 → ingest yesterday → enrich ≤5000 repos →
+Daily job (ECS Fargate, EventBridge Scheduler, 03:00 UTC): pull S3 → ingest yesterday → push S3 → enrich ≤5000 repos →
 features → push S3. A non-zero exit or a task that never starts publishes to the SNS alerts topic.
 
 ## Deploying to AWS (nothing is applied automatically)
@@ -44,8 +44,16 @@ Use a separate AWS account/profile for dev and prod. Per environment:
 5. Run the task once by hand (`aws ecs run-task ...`), read the CloudWatch logs, then enable the schedule
    (`daily_schedule_enabled`).
 
-MLflow (optional, `-var enable_mlflow=true -var mlflow_image=...`): build `mlflow/Dockerfile`, push it, and set the three
-`<prefix>/mlflow-*` secrets (Postgres URI, admin password, Flask secret). Postgres is external (e.g. Neon free tier).
+MLflow (optional) takes two applies, because the service needs an image and secrets that the first one creates:
+
+1. `terraform apply -var enable_mlflow=true ...` creates the ECR repo, the three `<prefix>/mlflow-*` secrets and the roles.
+2. Build `mlflow/Dockerfile`, push it to `mlflow_ecr_repository_url`, and set the secrets (Postgres URI, admin password,
+   Flask secret). Postgres is external (e.g. Neon free tier).
+3. Apply again with `-var mlflow_image=<repo>:<tag>` to create the service. Keep both variables in `terraform.tfvars`:
+   applying without `mlflow_image` removes the service.
+
+AWS App Runner is closed to new customers since 2026-04-30: an account that never used it cannot create this service
+(the replacement AWS suggests is ECS Express Mode, not implemented here).
 
 GPU training quota: request it on day one in Service Quotas (SageMaker "ml.g5.xlarge for training job usage" or EC2
 "Running On-Demand G and VT instances"); approval can take days. Needed from the model stage onward.
