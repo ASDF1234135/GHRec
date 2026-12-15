@@ -6,7 +6,9 @@ dependencies = ["numpy", "scipy", "polars", "pyarrow", "duckdb", "lightgbm", "sc
 
 [project.optional-dependencies]
 service = ["fastapi", "uvicorn", "redis", "orjson"]
-dev = ["pytest", "httpx", "fastapi", "redis"]
+aws = ["boto3"]
+mlflow = ["mlflow-skinny"]
+dev = ["pytest", "httpx", "fastapi", "redis", "mlflow-skinny"]
 
 [tool.setuptools.packages.find]
 include = ["ghrec*"]

@@ -1,5 +1,7 @@
-import gzip, json
+import configparser, gzip, json, os, shutil, subprocess
+from datetime import date
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 
@@ -9,8 +11,10 @@ from fastapi.testclient import TestClient
 
 from ghrec.data import clean, prepare, snapshot_version, split, synthetic
 from ghrec.pipeline import Pipeline
+from ghrec import s3sync
+from ghrec.features import repo_features, user_features
 from ghrec.enrich import RateLimited, enrich
-from ghrec.ingest import extract
+from ghrec.ingest import check, extract
 from ghrec.train import run
 
 T = datetime(2026, 11, 8)
@@ -174,3 +178,97 @@ def test_metadata_is_as_of_the_cutoff():
     assert p.topics[0] == {"old"}                      # the later fetch (after asof) is ignored
     assert p.lang[1] == -1 and p.topics[1] == frozenset()  # fetched after asof: language/topics unknown
     assert p.has_meta.tolist() == [1, 1] and p.age[1] > 6  # immutable created_at still gives age
+
+
+def test_qa_compares_only_with_earlier_days(tmp_path):
+    for d, n in [("2026-11-02", 50000), ("2026-11-03", 52000)]:
+        (tmp_path / f"raw_events/date={d}").mkdir(parents=True)
+        (tmp_path / f"raw_events/date={d}/manifest.json").write_text(json.dumps({"rows": n}))
+    df = lambda n: pl.DataFrame({"user": ["a"] * n, "repo": ["o/r"] * n})
+    assert check(df(21000), date(2026, 8, 12), tmp_path)["avg_7d"] is None  # earlier backfill day: nothing before it
+    assert check(df(51000), date(2026, 11, 4), tmp_path)["rows"] == 51000
+    with pytest.raises(ValueError):
+        check(df(10000), date(2026, 11, 4), tmp_path)  # a real drop is still caught
+
+
+class _FakeBucket:
+    def __init__(self, store):
+        self.store = store
+        self.objects = self
+
+    def all(self):
+        return [type("O", (), {"key": k, "size": len(v)})() for k, v in self.store.items()]
+
+    def download_file(self, key, path):
+        open(path, "wb").write(self.store[key])
+
+    def upload_file(self, path, key):
+        self.store[key] = open(path, "rb").read()
+
+
+def test_s3sync_round_trip_and_skips_unchanged(tmp_path, monkeypatch):
+    store = {"raw_events/date=2026-11-01/events.parquet": b"abc"}
+    root = tmp_path / "data"
+    monkeypatch.setattr(s3sync, "_bucket", lambda: (_FakeBucket(store), root))
+    s3sync.pull()
+    assert (root / "raw_events/date=2026-11-01/events.parquet").read_bytes() == b"abc"
+    (root / "raw_events/date=2026-11-02").mkdir()
+    (root / "raw_events/date=2026-11-02/events.parquet").write_bytes(b"new!")
+    s3sync.push()
+    assert store["raw_events/date=2026-11-02/events.parquet"] == b"new!" and len(store) == 2
+
+
+def _events(rows):
+    return pl.DataFrame(rows, schema=["user", "repo", "type", "ts"], orient="row")
+
+
+def test_features_are_point_in_time_and_windowed():
+    asof = datetime(2026, 11, 10)
+    ev = _events([
+        ("a", "o/r", "WatchEvent", asof - timedelta(hours=1)),    # inside the 1d window
+        ("b", "o/r", "WatchEvent", asof - timedelta(days=3)),     # 7d and 30d only
+        ("c", "o/r", "ForkEvent", asof - timedelta(days=20)),     # event, not a star
+        ("d", "o/r", "WatchEvent", asof - timedelta(days=40)),    # outside every window
+        ("e", "o/r", "WatchEvent", asof),                          # AT asof: the future, must be ignored
+        ("f", "o/r", "WatchEvent", asof + timedelta(days=2)),     # after asof: must be ignored
+    ])
+    r = repo_features(ev, asof).row(0, named=True)
+    assert (r["stars_1d"], r["stars_7d"], r["stars_30d"], r["events_30d"], r["users_30d"]) == (1, 2, 2, 3, 3)
+    only_past = ev.filter(pl.col("ts") < asof)
+    assert repo_features(ev, asof).equals(repo_features(only_past, asof))  # future rows change nothing
+    assert user_features(ev, asof).filter(pl.col("user") == "e").height == 0  # a user who only appears at/after asof
+
+
+def test_user_features_count_distinct_repos():
+    asof = datetime(2026, 11, 10)
+    ev = _events([("a", "o/1", "WatchEvent", asof - timedelta(days=1)), ("a", "o/1", "ForkEvent", asof - timedelta(days=2)),
+                  ("a", "o/2", "IssuesEvent", asof - timedelta(days=9))])
+    u = user_features(ev, asof).row(0, named=True)
+    assert (u["events_7d"], u["events_30d"], u["repos_30d"], u["stars_30d"]) == (2, 3, 2, 1)
+
+
+def test_training_logs_to_mlflow(tmp_path, monkeypatch):
+    mlflow = pytest.importorskip("mlflow")
+    monkeypatch.chdir(tmp_path)  # default artifact root is ./mlruns
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")  # test-only: skinny client has no SQL backend
+    res = run(synthetic(T), T, tmp_path / "art")
+    client = mlflow.MlflowClient()
+    runs = client.search_runs([client.get_experiment_by_name("ghrec").experiment_id])
+    assert len(runs) == 1
+    r = runs[0]
+    assert r.data.tags["snapshot"] == res["snapshot"] and r.data.tags["promoted"] == "True"
+    assert abs(r.data.metrics["challenger_e2e_ndcg_at_10"] - res["challenger"]["e2e_ndcg@10"]) < 1e-9
+    assert [a.path for a in client.list_artifacts(r.info.run_id)] == ["champion.pkl"]
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+def test_mlflow_entrypoint_keeps_percent_signs(tmp_path):
+    # run the real script with a stub mlflow, then read the ini the way MLflow does
+    src = (Path(__file__).parents[1] / "mlflow/entrypoint.sh").read_text().replace("/tmp/", f"{tmp_path.as_posix()}/")
+    uri, pw = "postgresql://u:p%40ss@h/db", "pa%ss%%word-long"
+    subprocess.run(["sh", "-c", "mlflow() { :; }\n" + src.replace("\nexec mlflow", "\nmlflow")], check=True,
+                   env={**os.environ, "BACKEND_STORE_URI": uri, "MLFLOW_ADMIN_PASSWORD": pw, "ARTIFACT_ROOT": "s3://b/a"})
+    ini = configparser.ConfigParser()
+    ini.read(tmp_path / "basic_auth.ini")
+    assert ini["mlflow"]["database_uri"] == uri and ini["mlflow"]["admin_password"] == pw
