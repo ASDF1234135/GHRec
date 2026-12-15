@@ -1,6 +1,6 @@
 # ghrec — GitHub repo recommender (AWS)
 
-Recall (ItemKNN + trending) → LightGBM LambdaRank → owner-dedup rerank, trained on GH Archive engagement events
+Recall (ItemKNN + trending + same-owner repos) → LightGBM LambdaRank → owner-dedup rerank, trained on GH Archive engagement events
 (stars, forks, opened issues/PRs, comments, reviews).
 
 ## Run locally

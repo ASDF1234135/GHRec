@@ -30,6 +30,7 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
         chal.set_meta(meta, T, asof=T - timedelta(days=spans[1]))  # ranker-segment start
     chal.fit(seg["retr"], seg["rank"])
     hist = pl.concat([seg["retr"], seg["rank"], seg["valid"]])
+    chal.refit(hist)  # ranker learned on retr->rank; serve with everything before the test week
     m = evaluate(chal, hist, seg["test"])
     champ_path, cm = artifacts / "champion.pkl", None
     if champ_path.exists():

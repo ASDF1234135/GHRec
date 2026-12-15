@@ -5,14 +5,14 @@ import numpy as np
 from lightgbm import LGBMRanker
 
 from .rerank import owner_dedup
-from .retrieval import ItemKNN, Trending
+from .retrieval import ItemKNN, Owner, Trending
 
 
 class Pipeline:
     def __init__(self, repos: list[str], quotas=None):
         self.repos, self.r2i = repos, {r: i for i, r in enumerate(repos)}
-        self.quotas = quotas or {"item_knn": 300, "trending": 100}
-        self.retrievers = [ItemKNN(), Trending()]
+        self.quotas = quotas or {"item_knn": 1000, "trending": 100, "owner": 200}
+        self.retrievers = [ItemKNN(), Trending(), Owner(repos)]
         self.ranker = None
         n = len(repos)  # repo metadata (see set_meta); zeros/empty when not enriched
         self.lang, self.topics, self.age, self.has_meta = np.full(n, -1), [frozenset()] * n, np.zeros(n), np.zeros(n)
@@ -51,11 +51,15 @@ class Pipeline:
                 self.age[i], self.has_meta[i]] for i in ids]
         return ids, np.array(X)
 
-    def fit(self, retr, rank):
+    def refit(self, df):
+        """(Re)fit retrievers and popularity only. After fit(), call with all history so serving sees recent events."""
         n = len(self.repos)
         for r in self.retrievers:
-            r.fit(retr, n)
-        self.pop = np.log1p(np.bincount(retr["i"].to_numpy(), minlength=n))
+            r.fit(df, n)
+        self.pop = np.log1p(np.bincount(df["i"].to_numpy(), minlength=n))
+
+    def fit(self, retr, rank):
+        self.refit(retr)
         hist = {u: set(g["i"]) for (u,), g in retr.group_by("u")}
         Xs, ys, groups = [], [], []
         for (u,), g in rank.group_by("u"):
