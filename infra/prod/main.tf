@@ -1,4 +1,4 @@
-# prod: full history, daily schedule on. Use a separate AWS account/profile from dev.
+# prod: full history. The schedule stays off until one manual run has succeeded; then set it to true. Use a separate AWS account/profile from dev.
 # State is local; before sharing, add: backend "s3" { bucket = "...", key = "ghrec/prod.tfstate", region = "..." }
 terraform {
   required_providers {
@@ -39,7 +39,7 @@ module "data_platform" {
   image                  = var.image
   alert_email            = var.alert_email
   monthly_budget_usd     = 50
-  daily_schedule_enabled = true
+  daily_schedule_enabled = false
 }
 
 module "mlflow" {
