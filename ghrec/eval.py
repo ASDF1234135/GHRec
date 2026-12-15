@@ -14,7 +14,7 @@ def evaluate(pipe, hist_df, test_df) -> dict:
     hist = {u: set(g["repo"]) for (u,), g in hist_df.group_by("user")}
     out = {"e2e": [], "pop": [], "knn": [], "recall": []}
     lat = []
-    knn, trend = pipe.retrievers
+    knn, trend = pipe.retrievers[:2]  # the two standalone baselines
     for (u,), g in test_df.group_by("user"):
         h = hist.get(u)
         rel = set(g["repo"]) - (h or set())

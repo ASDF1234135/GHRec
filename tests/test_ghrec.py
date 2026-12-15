@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from ghrec.data import clean, prepare, snapshot_version, split, synthetic
 from ghrec.pipeline import Pipeline
+from ghrec.retrieval import Owner
 from ghrec import s3sync
 from ghrec.features import repo_features, user_features
 from ghrec.enrich import RateLimited, enrich
@@ -115,6 +116,20 @@ def test_features_use_only_training_segment():
     assert seg["retr"]["ts"].max() < T - timedelta(days=21)
 
 
+def test_owner_retriever_and_refit():
+    repos = ["a/1", "a/2", "b/1", "a/3"]
+    r = Owner(repos)
+    r.fit(pl.DataFrame({"i": [1, 3, 3, 2]}), len(repos))
+    assert list(r.retrieve({0}, 10)) == [3, 1]  # same owner only, most popular first, seen repo masked
+    assert r.retrieve(set(), 10) == {}
+    df, names = prepare(clean(synthetic(T), 5, 10, cutoff=CUT), T)
+    seg, p = split(df, T), Pipeline(names)
+    p.fit(seg["retr"], seg["rank"])
+    allh = pl.concat([seg["retr"], seg["rank"], seg["valid"]])
+    p.refit(allh)
+    assert np.allclose(p.pop, np.log1p(np.bincount(allh["i"].to_numpy(), minlength=len(names))))
+
+
 def _fake_post(calls, fail_after=None):
     import re
 
@@ -163,7 +178,7 @@ def test_pipeline_uses_metadata_features():
     p = Pipeline(repos)
     p.set_meta(meta, T)
     p.fit(seg["retr"], seg["rank"])
-    assert p.ranker.n_features_in_ == 2 * 2 + 1 + 4 and p.has_meta.sum() == len(repos)
+    assert p.ranker.n_features_in_ == 3 * 2 + 1 + 4 and p.has_meta.sum() == len(repos)
     assert len(p.recommend(repos[:3], 10)) == 10
 
 

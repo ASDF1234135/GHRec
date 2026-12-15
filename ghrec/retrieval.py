@@ -38,3 +38,18 @@ class ItemKNN:
         if not hist:
             return {}
         return _top(np.asarray(self.S[list(hist)].sum(0)).ravel(), hist, k)
+
+
+class Owner:
+    """Other repos by owners in the user's history, most popular first. Reaches repos with no co-occurrence path."""
+    name = "owner"
+
+    def __init__(self, repos: list[str]):
+        self.owner = np.unique([r.split("/")[0] for r in repos], return_inverse=True)[1]
+
+    def fit(self, df, n_items):
+        self.s = np.bincount(df["i"].to_numpy(), minlength=n_items).astype(float)
+
+    def retrieve(self, hist, k):
+        mine = np.isin(self.owner, self.owner[list(hist)])
+        return _top(np.where(mine, self.s, 0), hist, k)
