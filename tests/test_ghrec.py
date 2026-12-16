@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ghrec.data import clean, prepare, snapshot_version, split, synthetic
+from ghrec.gate import gate
 from ghrec.pipeline import Pipeline
 from ghrec.retrieval import Owner
 from ghrec import s3sync
@@ -45,10 +46,17 @@ def test_split_segments_are_time_ordered():
     assert s["retr"]["ts"].max() < s["rank"]["ts"].min() <= s["rank"]["ts"].max() < s["test"]["ts"].min()
 
 
+def _no_knn_check(mp):
+    """On the tiny synthetic set ItemKNN is near-optimal; lift that check so a champion exists (it has its own test)."""
+    mp.setattr("ghrec.train.gate", lambda m, champ=None: gate({**m, "item_knn_ndcg@10": 0}, champ))
+
+
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory):
     art = tmp_path_factory.mktemp("art")
-    return art, run(synthetic(T), T, art)
+    with pytest.MonkeyPatch.context() as mp:
+        _no_knn_check(mp)
+        return art, run(synthetic(T), T, art)
 
 
 def test_pipeline_beats_popularity_and_promotes(trained):
@@ -56,7 +64,14 @@ def test_pipeline_beats_popularity_and_promotes(trained):
     assert trained[1]["promoted"] and m["e2e_ndcg@10"] > m["popularity_ndcg@10"] > 0
 
 
-def test_gate_blocks_equal_challenger(trained):
+def test_gate_blocks_challenger_not_beating_item_knn():
+    m = {"p99_ms": 1, "e2e_ndcg@10": 0.105, "item_knn_ndcg@10": 0.107}
+    assert gate(m) == (False, "does not beat ItemKNN")
+    assert gate({**m, "e2e_ndcg@10": 0.12}) == (True, "ok")
+
+
+def test_gate_blocks_equal_challenger(trained, monkeypatch):
+    _no_knn_check(monkeypatch)
     assert not run(synthetic(T), T, trained[0])["promoted"]  # same data -> no strict win over champion
 
 
@@ -263,6 +278,7 @@ def test_user_features_count_distinct_repos():
 
 
 def test_training_logs_to_mlflow(tmp_path, monkeypatch):
+    _no_knn_check(monkeypatch)
     mlflow = pytest.importorskip("mlflow")
     monkeypatch.chdir(tmp_path)  # default artifact root is ./mlruns
     monkeypatch.setenv("MLFLOW_TRACKING_URI", (tmp_path / "mlruns").as_uri())

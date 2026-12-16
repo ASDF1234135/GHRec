@@ -15,6 +15,7 @@ python -m ghrec.train --root data --T 2026-11-10 --spans 30,9,6,3 --k 2,3 --arti
 MODEL_PATH=artifacts/real/champion.pkl uvicorn service.app:app   # needs ".[service]"
 ```
 
+A model is promoted only if it beats ItemKNN alone and the current champion.
 `--synthetic` trains on generated data (no network). Set `MLFLOW_TRACKING_URI` to log runs (`pip install ".[mlflow]"`).
 
 ## Data platform
