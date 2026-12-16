@@ -7,7 +7,7 @@ terraform {
 }
 
 variable "region" {
-  default = "ap-northeast-1"
+  default = "ap-southeast-2"
 }
 
 variable "image" {
