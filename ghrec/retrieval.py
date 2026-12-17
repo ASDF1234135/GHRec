@@ -60,12 +60,15 @@ class ALS:
     retrieve time, so new users need no refit. Pure numpy; seeded, so a refit on the same data gives the same factors."""
     name = "als"
 
-    def __init__(self, factors=64, reg=0.1, alpha=20.0, iters=10, seed=0):
+    def __init__(self, factors=128, reg=0.1, alpha=500.0, iters=10, seed=0):  # tuned on the validation segment, see devlog
         self.f, self.reg, self.alpha, self.iters, self.seed = factors, reg, alpha, iters, seed
 
-    def _solve(self, X: sp.csr_matrix, F: np.ndarray) -> np.ndarray:
-        """Row factors for each row of X given the other side's factors F."""
-        FtF = F.T @ F + self.reg * np.eye(self.f)
+    def _gram(self, F):
+        return F.T @ F + self.reg * np.eye(self.f)
+
+    def _solve(self, X: sp.csr_matrix, F: np.ndarray, FtF=None) -> np.ndarray:
+        """Row factors for each row of X given the other side's factors F (FtF: precomputed _gram(F))."""
+        FtF = self._gram(F) if FtF is None else FtF
         out = np.zeros((X.shape[0], self.f))
         for r in range(X.shape[0]):
             idx = X.indices[X.indptr[r]:X.indptr[r + 1]]
@@ -82,10 +85,11 @@ class ALS:
         self.Y = np.random.default_rng(self.seed).normal(0, 0.01, (n_items, self.f))
         for _ in range(self.iters):
             self.Y = self._solve(XT, self._solve(X, self.Y))
+        self.G = self._gram(self.Y)  # fixed after fit; folding a user in must not rescan every item
 
     def retrieve(self, hist, k):
         if not hist:
             return {}
         h = np.array(sorted(hist))
         x = sp.csr_matrix((np.ones(len(h)), (np.zeros(len(h), int), h)), shape=(1, len(self.Y)))
-        return _top(self.Y @ self._solve(x, self.Y)[0], hist, k)
+        return _top(self.Y @ self._solve(x, self.Y, self.G)[0], hist, k)
