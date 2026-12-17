@@ -43,7 +43,11 @@ def evaluate(pipe, hist_df, test_df) -> dict:
     m = lambda k: float(np.mean(out[k])) if out[k] else 0.0
     d = np.array(out["e2e"]) - np.array(out["knn"])  # per-user paired difference, bootstrapped over users
     lo, hi = _ci(d)
-    return {"e2e_minus_knn": float(d.mean()) if len(d) else 0.0, "e2e_minus_knn_lo": lo, "e2e_minus_knn_hi": hi,
+    vs = {}  # paired e2e minus each extra retriever (ALS), same bootstrap
+    for r in extra:
+        dr = np.array(out["e2e"]) - np.array(out[r.name]); l, h = _ci(dr)
+        vs |= {f"e2e_minus_{r.name}": float(dr.mean()) if len(dr) else 0.0, f"e2e_minus_{r.name}_lo": l, f"e2e_minus_{r.name}_hi": h}
+    return {**vs, "e2e_minus_knn": float(d.mean()) if len(d) else 0.0, "e2e_minus_knn_lo": lo, "e2e_minus_knn_hi": hi,
             **{f"{r.name}_ndcg@10": m(r.name) for r in extra}, "e2e_ndcg@10": m("e2e"), "popularity_ndcg@10": m("pop"), "item_knn_ndcg@10": m("knn"),
             "candidate_recall": m("recall"), "n_users": len(lat),
             "p99_ms": float(np.percentile(lat, 99)) if lat else 0.0}
