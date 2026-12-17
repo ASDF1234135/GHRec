@@ -39,7 +39,7 @@ module "data_platform" {
   image                  = var.image
   alert_email            = var.alert_email
   monthly_budget_usd     = 50
-  daily_schedule_enabled = false
+  daily_schedule_enabled = true
 }
 
 module "mlflow" {
