@@ -1,0 +1,12 @@
+{
+  "snapshot": "2026-12-15",
+  "model": "artifacts\\recall-1215\\champion.pkl",
+  "metrics": {
+    "e2e_ndcg@10": 0.10482724386812244,
+    "popularity_ndcg@10": 0.010270753018697983,
+    "item_knn_ndcg@10": 0.10747463032865141,
+    "candidate_recall": 0.36238480980863125,
+    "n_users": 1249,
+    "p99_ms": 18.446183954365544
+  }
+}
