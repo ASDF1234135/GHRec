@@ -13,8 +13,9 @@ from .pipeline import Pipeline
 
 
 def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None = None,
-        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None) -> dict:
+        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None) -> dict:
     df = clean(df, *k, cutoff=T - timedelta(days=spans[3]))
+    df = df.sort("user", "repo")  # clean() leaves group_by order, which varies per run and changes group and row order downstream
     version = snapshot_version(df, T)
     df, repos = prepare(df, T)
     seg = split(df, T, spans)
@@ -25,7 +26,7 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
             part.write_parquet(out / f"{name}.parquet")
         (out / "manifest.json").write_text(json.dumps({"version": version, "T": T.isoformat(), "spans": spans,
                                                        "k_core": k, "rows": {n: p.height for n, p in seg.items()}}))
-    chal = Pipeline(repos)
+    chal = Pipeline(repos, quotas)
     if meta is not None:
         chal.set_meta(meta, T, asof=T - timedelta(days=spans[1]))  # ranker-segment start
     chal.fit(seg["retr"], seg["rank"])
@@ -73,11 +74,13 @@ if __name__ == "__main__":
     ap.add_argument("--spans", default="90,21,14,7", help="days before T where retr,rank,valid,test start")
     ap.add_argument("--k", default="5,10", help="k-core: min user, min repo interactions")
     ap.add_argument("--no-meta", action="store_true", help="ignore repo_meta.parquet (for A/B comparison)")
+    ap.add_argument("--als", type=int, default=0, help="ALS candidate quota (0 = off)")
     a = ap.parse_args()
     T = datetime.fromisoformat(a.T)
     mp = Path(a.root) / "repo_meta/repo_meta.parquet"
     meta = pl.read_parquet(mp) if mp.exists() and not a.synthetic and not a.no_meta else None
     df = synthetic(T) if a.synthetic else pl.read_parquet(f"{a.root}/raw_events/date=*/events.parquet")
     res = run(df, T, Path(a.artifacts), Path("deploy/production.json"), tuple(map(int, a.spans.split(","))),
-              tuple(map(int, a.k.split(","))), Path("snapshots"), meta)
+              tuple(map(int, a.k.split(","))), Path("snapshots"), meta,
+              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})})
     print(json.dumps(res, indent=2))

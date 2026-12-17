@@ -303,3 +303,12 @@ def test_mlflow_entrypoint_keeps_percent_signs(tmp_path):
     ini = configparser.ConfigParser()
     ini.read(tmp_path / "basic_auth.ini")
     assert ini["mlflow"]["database_uri"] == uri and ini["mlflow"]["admin_password"] == pw
+
+
+def test_training_is_reproducible_and_als_learns(tmp_path, monkeypatch):
+    _no_knn_check(monkeypatch)
+    q = {"item_knn": 1000, "trending": 100, "owner": 200, "als": 300}
+    a, b = (run(synthetic(T), T, tmp_path / n, quotas=q)["challenger"] for n in "ab")
+    drop = lambda m: {k: v for k, v in m.items() if k != "p99_ms"}
+    assert drop(a) == drop(b)
+    assert a["als_ndcg@10"] > a["popularity_ndcg@10"] > 0

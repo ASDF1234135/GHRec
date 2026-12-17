@@ -5,14 +5,14 @@ import numpy as np
 from lightgbm import LGBMRanker
 
 from .rerank import owner_dedup
-from .retrieval import ItemKNN, Owner, Trending
+from .retrieval import ALS, ItemKNN, Owner, Trending
 
 
 class Pipeline:
     def __init__(self, repos: list[str], quotas=None):
         self.repos, self.r2i = repos, {r: i for i, r in enumerate(repos)}
         self.quotas = quotas or {"item_knn": 1000, "trending": 100, "owner": 200}
-        self.retrievers = [ItemKNN(), Trending(), Owner(repos)]
+        self.retrievers = [ItemKNN(), Trending(), Owner(repos)] + ([ALS()] if "als" in self.quotas else [])
         self.ranker = None
         n = len(repos)  # repo metadata (see set_meta); zeros/empty when not enriched
         self.lang, self.topics, self.age, self.has_meta = np.full(n, -1), [frozenset()] * n, np.zeros(n), np.zeros(n)
@@ -60,9 +60,9 @@ class Pipeline:
 
     def fit(self, retr, rank):
         self.refit(retr)
-        hist = {u: set(g["i"]) for (u,), g in retr.group_by("u")}
+        hist = {u: set(g["i"]) for (u,), g in retr.group_by("u", maintain_order=True)}
         Xs, ys, groups = [], [], []
-        for (u,), g in rank.group_by("u"):
+        for (u,), g in rank.group_by("u", maintain_order=True):  # fixed group order: training must not depend on hash order
             if u not in hist:
                 continue
             pos = set(g["i"])
@@ -72,7 +72,8 @@ class Pipeline:
                 Xs.append(X); ys += y; groups.append(len(y))
         if not groups:
             raise ValueError("no ranker training groups")
-        self.ranker = LGBMRanker(objective="lambdarank", n_estimators=100, min_child_samples=5, verbose=-1)
+        self.ranker = LGBMRanker(objective="lambdarank", n_estimators=100, min_child_samples=5, verbose=-1,
+                                  random_state=0, deterministic=True, force_row_wise=True)
         self.ranker.fit(np.vstack(Xs), ys, group=groups)
 
     def recommend(self, names, k=10) -> list[dict]:
