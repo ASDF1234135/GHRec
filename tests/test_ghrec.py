@@ -312,3 +312,10 @@ def test_training_is_reproducible_and_als_learns(tmp_path, monkeypatch):
     drop = lambda m: {k: v for k, v in m.items() if k != "p99_ms"}
     assert drop(a) == drop(b)
     assert a["als_ndcg@10"] > a["popularity_ndcg@10"] > 0
+
+
+def test_select_repos_ignores_null_repo_rows(tmp_path):
+    d = tmp_path / "raw_events/date=2026-12-17"; d.mkdir(parents=True)
+    pl.DataFrame({"user": ["u1", "u2", "u3"], "repo": ["a/b", "a/b", None]}).write_parquet(d / "events.parquet")
+    from ghrec.enrich import select_repos
+    assert select_repos(tmp_path, 1) == ["a/b"]

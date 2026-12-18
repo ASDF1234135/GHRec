@@ -88,8 +88,8 @@ def enrich(repos: list[str], path: Path, post_fn=post, now: datetime | None = No
 
 
 def select_repos(root: Path, min_events: int) -> list[str]:
-    ev = pl.read_parquet(root / "raw_events/date=*/events.parquet")
-    return ev.group_by("repo").len().filter(pl.col("len") >= min_events).sort("len", descending=True)["repo"].to_list()
+    ev = pl.read_parquet(root / "raw_events/date=*/events.parquet")  # QA tolerates a few null repo rows; dropped below
+    return ev.drop_nulls("repo").group_by("repo").len().filter(pl.col("len") >= min_events).sort("len", descending=True)["repo"].to_list()
 
 
 if __name__ == "__main__":
