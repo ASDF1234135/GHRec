@@ -11,3 +11,6 @@ snapshots/
 .pytest_cache/
 .venv/
 .terraform.lock.hcl.bak
+
+node_modules/
+web/dist/

@@ -3,7 +3,7 @@
 > **這是一份活文件。** 可隨實作調整；改變決策時，先更新下面的「目前與本文的差異」，穩定後再併入內文。
 > 原文中的兩張圖（服務架構、八週路線圖）匯出時沒有帶出。
 
-## 目前與本文的差異（2026-12-17）
+## 目前與本文的差異（2026-12-18）
 
 | 主題 | 本文 | 實際 |
 | --- | --- | --- |
@@ -15,6 +15,7 @@
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
 | 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者 |
 | Eval gate | 延遲、記憶體、分群、成本、NDCG | p99 與 NDCG |
+| 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**僅規劃，`service/app.py` 尚未實作** |
 
 Nov 4, 2026 · @William
 
@@ -36,8 +37,8 @@ Nov 4, 2026 · @William
 
 | 類別 | 項目 |
 | --- | --- |
-| 必做 | 每日擷取與補齊、快照與特徵、多路召回、LightGBM 精排、規則式重排、分階段評估、MLflow 共用伺服器、champion/challenger 重訓、FastAPI 服務、Redis 快取與 session 狀態、事件回饋、監控與告警、壓測與優化、Terraform |
-| 選做 | 深度精排模型（DCN-V2、DIN）、interleaving 線上實驗、Dagster 資產式編排、GitHub 登入個人化推薦 |
+| 必做 | 每日擷取與補齊、快照與特徵、多路召回、LightGBM 精排、規則式重排、分階段評估、MLflow 共用伺服器、champion/challenger 重訓、FastAPI 服務、JWT 驗證（匿名與 GitHub 登入兩種身分）、簡易 React 前端、Redis 快取與 session 狀態、事件回饋、監控與告警、壓測與優化、Terraform |
+| 選做 | 深度精排模型（DCN-V2、DIN）、interleaving 線上實驗、Dagster 資產式編排 |
 | 不做（列為獨立專案） | LLM agent 使用者模擬器、對話式推薦 agent、Kubernetes |
 
 ## 關鍵設計決策
@@ -56,6 +57,8 @@ Nov 4, 2026 · @William
 | 服務架構 | 模組化單體 FastAPI，三階段在同一程序內 | 先求簡單，壓測證明瓶頸後再拆 | 微服務 |
 | 向量檢索 | FAISS HNSW，索引打包進 image | 百萬級 repo 需要近似搜尋，免外部服務 | Qdrant、Vertex AI Vector Search |
 | 即時狀態 | Redis：匿名 session 近期互動、結果快取、限流計數 | 不需登入，當次瀏覽就能影響下一次推薦 | 每次直接呼叫 GitHub API |
+| 前端 | Vite + React + TypeScript 單頁，靜態檔放物件儲存 + CDN | 只有一個畫面，不需要 SSR 與路由；靜態託管不跑時不收費；CDN 同源轉發 `/api/*`，不必設 CORS | Next.js |
+| 驗證 | 伺服器簽發的 JWT（HS256），放 httpOnly cookie；身分為匿名或 GitHub OAuth 登入，兩者同一種 token | 無狀態、不需帳號資料庫；GitHub 只負責證明身分，不自建密碼；session ID 由伺服器決定，客戶端無法偽造，也不能靠換 ID 繞過限流或污染回饋；cookie 讓 XSS 讀不到 token | 前端存 localStorage 的 Bearer token、Auth0 / Cognito、伺服端 session |
 | 基礎設施 | Terraform，dev 與 prod 兩個環境 | 可重建、可審查、避免手動設定漂移 | 手動 gcloud 指令 |
 
 ## 服務架構
@@ -248,14 +251,19 @@ pipeline:
 
 單一 FastAPI 服務在同一程序內跑完召回、精排、重排；離線能預算的全部預算好，線上只做查表、向量搜尋、特徵組裝與 LightGBM 預測。
 
-**API**
+**API**（欄位、狀態碼、流程等接口細節見 [api.md](api.md)）
 
 | 端點 | 用途 | 備註 |
 | --- | --- | --- |
-| `POST /recommend` | 個人化推薦 | 輸入喜歡的 repo 清單與匿名 session ID；回傳 items、各項來源管道、`pipeline_version`、`request_id` |
-| `GET /similar/{owner}/{repo}` | 相似 repo | 物品對物品，可快取 |
-| `GET /trending?language=` | 趨勢 repo | 每小時預先計算 |
-| `POST /feedback` | 曝光、點擊 | 寫入 Pub/Sub，非同步 |
+| `POST /auth/session` | 取得目前身分 | 有有效 cookie 就回傳 `{kind: anon\|github, login?, stars?}`；沒有就簽發匿名 JWT（`Set-Cookie`）。依 IP 限流，不需任何憑證 |
+| `GET /auth/github/login` | 開始 GitHub 登入 | 設定 `state` cookie 後 302 到 GitHub；依 IP 限流 |
+| `GET /auth/github/callback` | OAuth 回呼 | 驗證 `state`、換 token、取得本人與 star 清單、簽發 `gh:` JWT，302 回前端 |
+| `POST /auth/logout` | 登出 | 清除 cookie；前端接著呼叫 `/auth/session` 回到匿名 |
+| `DELETE /me` | 刪除我的資料 | 僅 GitHub 身分；見使用者識別段落 |
+| `POST /recommend` | 個人化推薦 | 需 JWT。輸入喜歡的 repo 清單（session 取自 token，本文不帶 `session_id`）；回傳 items、各項來源管道、`pipeline_version`、`request_id` |
+| `GET /similar/{owner}/{repo}` | 相似 repo | 物品對物品，可快取；公開 |
+| `GET /trending?language=` | 趨勢 repo | 每小時預先計算；公開 |
+| `POST /feedback` | 曝光、點擊 | 需 JWT。寫入 Pub/Sub，非同步 |
 | `GET /health` | 健康檢查 | 回傳版本與產物時間 |
 
 **`/recommend` 請求流程與初始延遲預算**（壓測後調整）
@@ -268,13 +276,65 @@ pipeline:
 
 目標：p99 低於 200 ms。
 
-**使用者識別與限流**
+**使用者識別、驗證與限流**
 
-- 設計 A：`/recommend` 接受使用者輸入的喜歡 repo 清單，不需要任何身分即可推薦
-- 設計 B：瀏覽器產生匿名 session ID（cookie），用於 A/B 分組、回饋事件與 Redis 中的近期互動
-- 限流：依 session 與 IP 計數存在 Redis，超過門檻回傳 429
+- 設計 A：`/recommend` 接受使用者輸入的喜歡 repo 清單，不需要登入即可推薦。個人化的來源是這份清單，不是身分：清單有已知 repo 時走完整的多路召回與精排；清單為空或全部不認識時，沒有歷史可用，結果實質上退化成趨勢／熱門度（`/trending` 即此情況）
+- 設計 B（匿名）：前端載入時呼叫 `POST /auth/session`；沒有有效 cookie 時，伺服器產生 session ID 並簽發 JWT（HS256；claims：`sub=anon:<uuid>`、`iat`、`exp`＝7 天），以 `HttpOnly; Secure; SameSite=Lax` cookie 回傳。`/recommend`、`/feedback` 驗證 cookie，session ID 一律取自 `sub`；缺少、過期或簽章錯誤回 401，前端重新取得後重試一次
+- 匿名 JWT 只證明「這是同一個瀏覽器 session」，不代表任何人的身分；A/B 分組、Redis 近期互動與回饋事件都以 `sub` 為鍵
+- 限流：`/auth/session` 依 IP 計數（否則每次換新 session 就能繞過 session 限流）；`/recommend` 依 `sub` 與 IP；計數存在 Redis，超過門檻回傳 429
+- 簽章金鑰放密鑰服務；只用單一金鑰，輪替會使所有 session 失效，匿名 session 可以承受
 - 不提供以任意 GitHub 帳號名稱查詢個人化推薦的功能
-- 選做（設計 C）：GitHub OAuth 登入，依本人 star 歷史推薦；只為本人推薦，並提供刪除資料的端點
+- 設計 C（GitHub 登入，與匿名並存，使用者自己選）：
+  - 流程：OAuth authorization code。`/auth/github/login` 產生隨機 `state` 存短效 httpOnly cookie；callback 比對 `state` 不符就拒絕；以 client secret 換取 access token
+  - 權限：不申請任何 scope，只讀公開資料。callback 以該 token 呼叫 `GET /user`（取 id 與 login）與 `GET /user/starred`（最近 100 筆），**用完立刻丟棄，不儲存 access token**
+  - 簽發：`sub=gh:<id>`、`login`（公開資訊，供畫面顯示）、`exp`＝7 天，格式與匿名 token 相同，後端驗證邏輯只有一套；取代原本的匿名 cookie
+  - 推薦：star 清單存 Redis（`stars:gh:<id>`，TTL 24 小時，每次登入刷新）。`/recommend` 將它與請求中手動輸入的 likes 合併去重、取前 100 筆當作歷史，之後與匿名完全相同。只為本人推薦，不接受他人帳號名稱
+  - 與匿名的銜接：喜歡清單存在瀏覽器 `localStorage`，登入後仍保留並與 star 合併；匿名時期的 Redis 近期互動不搬移，A/B 組別會隨 `sub` 改變（可接受）
+  - 登出：清除 cookie，回到匿名
+  - 刪除資料：`DELETE /me` 刪除 Redis 中的 star 與 session 資料並登出。回饋事件表只存 `sub` 的加鹽雜湊、不存 login。shortcut：事件表中的對應列由每週批次 job 刪除，不即時；需要即時刪除時再改
+  - 限流：`/auth/github/*` 與 `/auth/session` 同樣依 IP 計數
+  - 密鑰：OAuth client id 與 secret 放密鑰服務；dev 與 prod 各一個 OAuth App（callback URL 不同）
+
+**前端（`web/`）**
+
+- Vite + React + TypeScript，單頁；不用路由，也不用狀態管理或請求函式庫，資料請求用原生 `fetch`
+- 畫面：輸入框加入喜歡的 repo（`owner/name`，可多個）→ 取得推薦；沒有輸入時顯示趨勢。每筆顯示 repo 名稱（連到 GitHub）、分數與來源管道
+- 部署：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy
+- 登入：標題列一個「以 GitHub 登入」按鈕（整頁導向 `/api/auth/github/login`，不是 popup），登入後顯示頭像（`github.com/<login>.png`）、login 與「已納入你最近 N 筆 star」，旁邊有登出按鈕；匿名時兩種模式的推薦畫面完全相同
+- 不做：自建登入表單與密碼、使用者設定頁、SSR、多語系
+
+**元件模式**
+
+- 只用函式元件與 hooks；資料流單向，props 往下、callback 往上，不用 context（元件樹只有三層）
+- 容器與呈現分離：`App` 持有狀態並呼叫 hooks；`AccountMenu`、`LikesInput`、`RepoChip`、`ResultList`、`RepoCard`、`StatusMessage` 只收 props、不呼叫 API，可單獨測試
+- 邏輯放自訂 hooks，元件只負責畫面：
+  - `useSession()`：目前身分（`anon` 或 `github`）、登出
+  - `useLikes()`：喜歡清單的增刪與持久化
+  - `useRecommendations(likes)`：取得推薦與載入狀態
+  - `useImpression(ref, onVisible)`：卡片進入視窗（`IntersectionObserver`）時呼叫一次 callback；由 `App` 傳入送 impression 的函式，卡片本身不碰 API
+- 所有 HTTP 集中在 `api.ts` 一個 `request()` 包裝：帶 `credentials: 'same-origin'`、遇 401 重呼叫 `/auth/session` 並重試一次、把 429 轉成明確的錯誤型別；元件不直接碰 `fetch`
+- 根元件包一個 error boundary，避免單一元件出錯整頁空白
+- 列表 `key` 用 repo 名稱；表單用受控元件；互動元素一律用 `<button>`、`<a>`，輸入框有 `<label>`，載入與錯誤訊息放在 `aria-live="polite"` 區域
+
+**狀態管理**
+
+- 狀態分兩類，各自放在最近的使用處，不放全域 store：
+  - UI 狀態（輸入框文字）：元件內 `useState`
+  - 伺服器狀態（推薦結果）：`useRecommendations` 內以 `useReducer` 管理 `loading | success | error` 的聯集型別，避免出現「載入中又有錯誤」這類不可能的組合
+- 喜歡清單是唯一需要保存的狀態：`useLikes` 以 `useState` 為準、同步寫入 `localStorage`，回訪的匿名使用者仍保有清單（JWT 過期也不影響）。輸入需通過 `owner/name` 格式檢查、去重、上限 100 筆（與 API 的 `max_length` 一致）
+- 清單變動後等 400 ms 再請求（debounce）；新請求送出時以 `AbortController` 取消前一個，晚到的舊回應不會蓋掉新結果
+- token 在 httpOnly cookie 裡，JavaScript 讀不到也不存；身分（`kind`、`login`、`stars`）是第三種狀態，由 `useSession` 以 `useState` 保存、只來自 `/auth/session` 的回應。`api.ts` 以一個記憶的 promise 確保第一次請求前只呼叫一次 `/auth/session`；登入是整頁導向，回來後重新載入即取得新身分，不需額外同步
+- 回饋事件為即發即忘：`fetch(..., {keepalive: true})`，點擊後即使頁面跳走也能送出；失敗不重試、不影響畫面
+- shortcut：手寫的請求狀態機只適合 2–3 個端點；需要請求快取、背景重新整理或端點增加時，再換 TanStack Query
+
+**響應式設計**
+
+- 手機優先的純 CSS（單一樣式檔 + CSS 變數），不引入 UI 框架
+- 版面：內容區 `max-width: 960px` 置中；結果用 `grid-template-columns: repeat(auto-fill, minmax(280px, 1fr))`，手機單欄、平板與桌機自動變多欄，只在輸入區（`≥ 640px` 由直排改橫排）需要一個 media query
+- 觸控：按鈕與連結點擊範圍至少 44×44 px；輸入框字級至少 16 px，避免 iOS 聚焦時自動放大
+- 字級與間距用 `clamp()` 隨視窗縮放；長 repo 名稱設 `overflow-wrap: anywhere`，320 px 寬不得出現橫向捲軸
+- 偏好設定：支援 `prefers-color-scheme: dark` 與 `prefers-reduced-motion`（關閉轉場動畫）
+- 驗收：320、768、1280 px 三種寬度手動檢查；`useLikes` 的格式檢查與 `api.ts` 的 401 重試用 Vitest + Testing Library 測試
 
 **快取**
 
@@ -326,7 +386,7 @@ MLflow 只負責實驗紀錄；線上健康、資料品質與模型衰退分別�
 
 - dev：資料只保留 2 週、最小規格，給 CI 與手動測試
 - prod：完整資料與排程、對外 API
-- 密鑰（GitHub token、OAuth secret、資料庫連線）放 Secret Manager，服務以專屬 service account 讀取
+- 密鑰（GitHub token、JWT 簽章金鑰、OAuth secret、資料庫連線）放 Secret Manager，服務以專屬 service account 讀取
 - 每個 job 與服務各自一個最小權限的 service account
 - GitHub Actions 以 Workload Identity Federation 登入，不存金鑰
 
@@ -361,6 +421,7 @@ ghrec/
 │   └── gate.py
 ├── training/                 # 訓練入口、Vertex AI job 規格、Dockerfile
 ├── service/                  # FastAPI、Dockerfile（不含 PyTorch）
+├── web/                      # React 前端（Vite）
 ├── configs/                  # pipelines/、models/、rerank/
 ├── loadtest/                 # k6 或 Locust 腳本
 ├── monitoring/               # 監控 job、dashboard 定義
@@ -401,7 +462,10 @@ ghrec/
 **階段 3：線上服務（第 5–6 週）**
 
 - [ ] FastAPI 三階段管線與產物載入
-- [ ] 匿名 session、IP 與 session 限流、Redis 快取
+- [ ] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token
+- [ ] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star
+- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發
+- [ ] IP 與 session 限流、Redis 快取
 - [ ] `/feedback` → Pub/Sub → BigQuery
 - [ ] CD：依 production.json 建置部署、canary
 - [ ] 壓測基準、找瓶頸、逐項優化、紀錄表
