@@ -5,10 +5,10 @@ requires-python = ">=3.10"
 dependencies = ["numpy", "scipy", "polars", "pyarrow", "duckdb", "lightgbm", "scikit-learn"]
 
 [project.optional-dependencies]
-service = ["fastapi", "uvicorn", "redis", "orjson"]
+service = ["fastapi", "uvicorn", "redis", "orjson", "pyjwt", "httpx"]
 aws = ["boto3"]
 mlflow = ["mlflow-skinny"]
-dev = ["pytest", "httpx", "fastapi", "redis", "mlflow-skinny"]
+dev = ["pytest", "httpx", "pyjwt", "fastapi", "redis", "mlflow-skinny"]
 
 [tool.setuptools.packages.find]
 include = ["ghrec*"]

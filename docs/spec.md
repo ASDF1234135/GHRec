@@ -15,7 +15,7 @@
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
 | 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者 |
 | Eval gate | 延遲、記憶體、分群、成本、NDCG | p99 與 NDCG |
-| 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**僅規劃，`service/app.py` 尚未實作** |
+| 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**已實作於 `service/auth.py` 與 `web/`；GitHub OAuth 尚未用真的 OAuth App 驗證** |
 
 Nov 4, 2026 · @William
 
@@ -288,7 +288,7 @@ pipeline:
   - 流程：OAuth authorization code。`/auth/github/login` 產生隨機 `state` 存短效 httpOnly cookie；callback 比對 `state` 不符就拒絕；以 client secret 換取 access token
   - 權限：不申請任何 scope，只讀公開資料。callback 以該 token 呼叫 `GET /user`（取 id 與 login）與 `GET /user/starred`（最近 100 筆），**用完立刻丟棄，不儲存 access token**
   - 簽發：`sub=gh:<id>`、`login`（公開資訊，供畫面顯示）、`exp`＝7 天，格式與匿名 token 相同，後端驗證邏輯只有一套；取代原本的匿名 cookie
-  - 推薦：star 清單存 Redis（`stars:gh:<id>`，TTL 24 小時，每次登入刷新）。`/recommend` 將它與請求中手動輸入的 likes 合併去重、取前 100 筆當作歷史，之後與匿名完全相同。只為本人推薦，不接受他人帳號名稱
+  - 推薦：star 清單存 Redis（`stars:gh:<id>`，TTL 7 天與 session 同長，每次登入刷新）。`/recommend` 將它與請求中手動輸入的 likes 合併去重、取前 100 筆當作歷史，之後與匿名完全相同。只為本人推薦，不接受他人帳號名稱
   - 與匿名的銜接：喜歡清單存在瀏覽器 `localStorage`，登入後仍保留並與 star 合併；匿名時期的 Redis 近期互動不搬移，A/B 組別會隨 `sub` 改變（可接受）
   - 登出：清除 cookie，回到匿名
   - 刪除資料：`DELETE /me` 刪除 Redis 中的 star 與 session 資料並登出。回饋事件表只存 `sub` 的加鹽雜湊、不存 login。shortcut：事件表中的對應列由每週批次 job 刪除，不即時；需要即時刪除時再改

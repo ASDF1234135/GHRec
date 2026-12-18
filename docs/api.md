@@ -2,7 +2,7 @@
 
 > 前端（[`web/`](../web)）與後端（[`service/`](../service)）之間的契約。設計背景見 [spec.md](spec.md)「線上服務」；本文只寫**接口該長什麼樣**。
 > 契約變更時，同一個 PR 要同步改：本文、[`web/src/api.ts`](../web/src/api.ts)、[`web/dev/mockApi.ts`](../web/dev/mockApi.ts)、後端。
-> 標記：✅ 後端已符合　⚠️ 後端有但與本文不同　❌ 後端尚未實作（更新日期 2026-12-18）
+> 標記：✅ 後端已實作（[`service/`](../service)，有測試）　⚠️ 已實作但有未驗證之處　❌ 尚未實作（更新日期 2026-12-18）
 
 ## 1. 通則
 
@@ -56,14 +56,14 @@ JWT claims：
 
 | 端點 | 驗證 | 前端使用 | 後端現況 |
 | --- | --- | --- | --- |
-| `POST /auth/session` | 無 | 啟動時、401 後 | ❌ |
-| `GET /auth/github/login` | 無 | 「以 GitHub 登入」連結 | ❌ |
-| `GET /auth/github/callback` | 無（OAuth 回呼） | 由 GitHub 導回 | ❌ |
-| `POST /auth/logout` | 有 cookie 即可 | 「登出」按鈕 | ❌ |
-| `DELETE /me` | GitHub 身分 | 尚未使用 | ❌ |
-| `POST /recommend` | 需要 | 有喜歡清單時 | ⚠️ 現在要求 body 帶 `session_id`，也不驗 cookie |
-| `GET /trending` | 公開 | 清單為空時 | ⚠️ 回應沒有 `request_id` |
-| `POST /feedback` | 需要 | 曝光、點擊 | ⚠️ 現在要求 body 帶 `session_id`，也不驗 cookie |
+| `POST /auth/session` | 無 | 啟動時、401 後 | ✅ |
+| `GET /auth/github/login` | 無 | 「以 GitHub 登入」連結 | ✅ 未設定 GitHub 環境變數時回 503 |
+| `GET /auth/github/callback` | 無（OAuth 回呼） | 由 GitHub 導回 | ⚠️ 只對模擬的 GitHub 測過，尚未用真的 OAuth App 驗證 |
+| `POST /auth/logout` | 有 cookie 即可 | 「登出」按鈕 | ✅ |
+| `DELETE /me` | GitHub 身分 | 尚未使用 | ✅ |
+| `POST /recommend` | 需要 | 有喜歡清單時 | ✅ |
+| `GET /trending` | 公開 | 清單為空時 | ✅ |
+| `POST /feedback` | 需要 | 曝光、點擊 | ✅ |
 | `GET /similar/{owner}/{repo}` | 公開 | 尚未使用 | ❌ |
 | `GET /health` | 公開 | 不使用 | ✅ |
 
@@ -109,7 +109,7 @@ JWT claims：
   2. `GET https://api.github.com/user` 取 `id`、`login`
   3. `GET https://api.github.com/user/starred?per_page=100` 取最近 100 筆 star
   4. **丟棄 access token，不儲存、不寫日誌**
-  5. star 清單寫入 Redis：`stars:gh:<id>`，TTL 24 小時
+  5. star 清單寫入 Redis：`stars:gh:<id>`，TTL 7 天（與 session cookie 同長；若較短，登入還有效但 star 已消失）
   6. 簽發 `sub=gh:<id>` 的 JWT，`Set-Cookie: ghrec_session=…`（取代匿名 cookie）；清掉 `ghrec_oauth_state`
   7. 302 → `/`
 - GitHub API 失敗 → 502 `{"detail": "github unavailable"}`
@@ -166,7 +166,7 @@ JWT claims：
 行為：
 
 - **歷史 = 手動 `likes` 在前、GitHub star 在後，去重後取前 100 筆**（匿名則只有 `likes`）。這個合併順序是本文提出的決定，spec 未規定，確認後再改回 spec
-- **快取鍵必須包含合併後的完整歷史與 `k`，不能只看請求中的 `likes`**。現有程式的鍵只含 `likes` 與 `k`；GitHub 身分上線後若不改，不同使用者會拿到彼此的結果
+- **快取鍵必須包含合併後的完整歷史與 `k`，不能只看請求中的 `likes`**。後端已照此實作並有測試（兩個 star 不同的使用者、相同 `likes`，各自計算、不共用快取）
 - 限流：依 `sub` 與 IP，每分鐘超過 `RATE_LIMIT`（預設 60）回 429
 - 錯誤：401、422（格式或上限不符）、429
 - 預留：spec 規劃回傳 `pipeline_version`，前端目前不讀，加上不會造成破壞
@@ -174,7 +174,7 @@ JWT claims：
 ### `GET /trending?k=10`
 
 - 查詢參數：`k`，1–50，預設 10；公開、可快取
-- 回應 200：同 `/recommend` 的 `items`；**必須回傳 `request_id`**（目前缺少），否則趨勢結果的曝光與點擊無法回報，前端現在遇到沒有 `request_id` 的回應就不送回饋
+- 回應 200：同 `/recommend` 的 `items`；**回傳 `request_id`**（後端已實作），否則趨勢結果的曝光與點擊無法回報，前端現在遇到沒有 `request_id` 的回應就不送回饋
 - 語意：不帶任何歷史的推薦（實質為熱門度）
 
 ### `POST /feedback`
@@ -247,7 +247,9 @@ POST /recommend（重試一次）
 | `MODEL_PATH` | 已有 | 預設 `artifacts/champion.pkl` |
 | `REDIS_URL` | 已有 | 未設定時退回行程內字典（僅單一副本或開發） |
 | `RATE_LIMIT` | 已有 | 每分鐘次數，預設 60 |
-| `JWT_SECRET` | 新增 | 簽章金鑰，放密鑰服務；輪替會使所有 session 失效 |
+| `JWT_SECRET` | 新增，**必填** | 簽章金鑰，放密鑰服務；未設定時服務啟動即失敗；輪替會使所有 session 失效 |
+| `SUB_SALT` | 新增，選填 | 回饋事件中 `sub` 雜湊的鹽；未設定時用 `JWT_SECRET`（輪替金鑰會讓雜湊改變，正式環境請另設） |
+| `COOKIE_SECURE` | 新增，選填 | 設為 `0` 才關閉 cookie 的 `Secure`，僅限本機 http 開發 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 新增 | dev 與 prod 各一個 OAuth App |
 | `GITHUB_REDIRECT_URI` | 新增 | callback 的完整 URL，需與 OAuth App 設定一致 |
 
@@ -258,16 +260,16 @@ POST /recommend（重試一次）
 | 方式 | 指令 | 說明 |
 | --- | --- | --- |
 | 前端 + mock | `cd web && npm run dev:mock` | 不需後端；mock 依本文契約回應，用 cookie 模擬身分，`/auth/github/login` 直接登入成 `octocat`。mock **不做**欄位驗證與限流 |
-| 前端 + 真後端 | 先啟動 `uvicorn service.app:app --port 8000`，再 `cd web && npm run dev` | Vite 把 `/api/*` 轉到 `http://localhost:8000` 並去前綴；`API_URL` 可改目標 |
+| 前端 + 真後端 | 先啟動 `JWT_SECRET=<至少 32 字元> COOKIE_SECURE=0 uvicorn service.app:app --port 8000`，再 `cd web && npm run dev` | Vite 把 `/api/*` 轉到 `http://localhost:8000` 並去前綴；`API_URL` 可改目標。需要與目前程式相符的 `MODEL_PATH` 模型（舊的 pickle 會在推薦時出錯）。測 GitHub 登入時，OAuth App 的 callback URL 要設成 `http://localhost:5173/api/auth/github/callback`，cookie 才會落在前端的來源 |
 
 ## 8. 契約驗收清單（後端實作時對照）
 
-- [ ] `POST /auth/session`：無 cookie 時簽發匿名；有有效 cookie 時不換發；GitHub 身分回 `login`、`stars`
-- [ ] 過期、竄改、缺少 token 打 `/recommend`、`/feedback` 皆回 401
-- [ ] `/recommend`、`/feedback` 不再接受也不再要求 `session_id`；請求中多帶也要忽略
-- [ ] 換 `sub` 不能繞過限流：`/auth/session`、`/auth/github/*` 依 IP 限流
-- [ ] callback：`state` 不符回 400；成功後 Redis 有 `stars:gh:<id>`，且任何地方都沒有 access token
-- [ ] `/recommend` 快取鍵含合併後歷史：兩個不同 star 的 GitHub 使用者、相同 `likes`，結果不互相污染
-- [ ] `/trending` 回傳 `request_id`
-- [ ] `DELETE /me`：匿名 403、GitHub 清除資料
-- [ ] 既有的 [`tests/test_ghrec.py`](../tests/test_ghrec.py)（`/recommend` 測試帶 `session_id`）隨 API 一起更新
+- [x] `POST /auth/session`：無 cookie 時簽發匿名；有有效 cookie 時不換發；GitHub 身分回 `login`、`stars`
+- [x] 過期、竄改、缺少 token 打 `/recommend`、`/feedback` 皆回 401
+- [x] `/recommend`、`/feedback` 不再接受也不再要求 `session_id`；請求中多帶也要忽略
+- [x] 換 `sub` 不能繞過限流：`/auth/session`、`/auth/github/*` 依 IP 限流
+- [x] callback：`state` 不符回 400；成功後 Redis 有 `stars:gh:<id>`，且任何地方都沒有 access token（access token 只存在 `fetch_github()` 的區域變數；僅以模擬的 GitHub 測過）
+- [x] `/recommend` 快取鍵含合併後歷史：兩個不同 star 的 GitHub 使用者、相同 `likes`，結果不互相污染
+- [x] `/trending` 回傳 `request_id`
+- [x] `DELETE /me`：匿名 403、GitHub 清除資料
+- [x] 既有的 [`tests/test_ghrec.py`](../tests/test_ghrec.py)（`/recommend` 測試帶 `session_id`）隨 API 一起更新
