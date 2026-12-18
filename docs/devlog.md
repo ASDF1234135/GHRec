@@ -2,6 +2,13 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-18：首次排程失敗、修正與部署
+
+- 03:00 UTC 首次排程觸發，擷取 12-17 成功並推上 S3，補齊步驟因 12-17 資料有 3 筆 repo 為空而崩潰（`TypeError`），任務 exit 1，告警信已收到。
+- 修正 `select_repos` 略過空 repo（`ff6ac98`，附測試）。映像檔 `ghrec-prod:ff6ac98` 推上 ECR，`terraform apply` 把任務定義更新為第 2 版，排程仍啟用。
+- 手動跑一次驗證：exit 0，約 10 分鐘；補齊 5,000 個 repo，並寫出 `features/asof=2026-12-18`。`repo_meta.parquet` 現在每次補齊都會追加新的抓取紀錄，之後可作為時間點正確的語言與 topic。
+- `deploy/production.json` 仍是 12-15 的舊紀錄，上線前要更新。
+
 ## 2026-12-17：prod 每日排程開啟
 
 - `terraform apply` 只把 `ghrec-prod-daily` 從 DISABLED 改為 ENABLED（每天 03:00 UTC），映像檔仍是 `ghrec-prod:331df77`。
