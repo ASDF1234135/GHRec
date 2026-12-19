@@ -108,6 +108,7 @@ def trending(request: Request, k: int = Query(10, ge=1, le=50)):
 @app.post("/feedback")
 def feedback(fb: Fb, request: Request):
     sub = auth.current(request)["sub"]
+    auth.throttle(request, f"rl:fb:{sub}", f"rl:fb:ip:{auth.ip(request)}", factor=5)  # impressions fire per card, so a looser limit than /recommend
     log.info(json.dumps({**fb.model_dump(), "sub": auth.subject_hash(sub)}))  # shortcut: stdout -> Log Analytics; swap for Event Hubs when analysis needs it
     return {"ok": True}
 

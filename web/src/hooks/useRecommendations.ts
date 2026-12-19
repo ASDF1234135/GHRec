@@ -12,16 +12,17 @@ const reducer = (_: RecState, a: Action): RecState => a;
 
 const DEBOUNCE_MS = 400;
 
-/** Empty likes -> trending; otherwise personalized. Re-fetches (debounced) when likes change; stale responses are aborted. */
-export function useRecommendations(likes: string[]): RecState {
+/** No likes and no GitHub stars -> trending; otherwise personalized (the server merges stars into the history). Re-fetches (debounced) when the inputs change; stale responses are aborted. */
+export function useRecommendations(likes: string[], hasStars = false): RecState {
   const [state, dispatch] = useReducer(reducer, { status: "loading" });
-  const key = likes.join("\n");
+  const personalized = likes.length > 0 || hasStars;
+  const key = `${personalized}:${likes.join("\n")}`;
 
   useEffect(() => {
     dispatch({ status: "loading" });
     const ctl = new AbortController();
     const timer = setTimeout(() => {
-      (likes.length ? recommend(likes, ctl.signal) : trending(ctl.signal))
+      (personalized ? recommend(likes, ctl.signal) : trending(ctl.signal))
         .then((r) => dispatch({ status: "success", items: r.items, requestId: r.request_id }))
         .catch((e) => {
           if (!ctl.signal.aborted) dispatch({ status: "error", rateLimited: e instanceof RateLimitError });

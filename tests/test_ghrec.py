@@ -206,6 +206,16 @@ def test_rate_limits_dont_reset_with_a_new_session(api, monkeypatch):
         assert c.post("/auth/session").headers["retry-after"] == "60"
 
 
+def test_feedback_is_rate_limited_and_non_ascii_state_is_a_400(api, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT", "1")  # feedback allows 5x
+    with api() as c:
+        fb = {"event": "impression", "request_id": "r", "repo": "owner1/repo1"}
+        c.post("/auth/session")
+        assert [c.post("/feedback", json=fb).status_code for _ in range(6)] == [200] * 5 + [429]
+        monkeypatch.setenv("RATE_LIMIT", "60")
+        assert c.get("/auth/github/callback", params={"code": "c", "state": "é"}, follow_redirects=False).status_code == 400
+
+
 def test_service_refuses_to_start_without_jwt_secret(api, monkeypatch):
     monkeypatch.delenv("JWT_SECRET")
     with pytest.raises(KeyError):

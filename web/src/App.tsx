@@ -10,7 +10,8 @@ import { useSession } from "./hooks/useSession";
 export function App() {
   const { identity, signOut } = useSession();
   const { likes, add, remove } = useLikes();
-  const rec = useRecommendations(likes);
+  const hasStars = (identity?.stars ?? 0) > 0;
+  const rec = useRecommendations(likes, hasStars);
 
   const requestId = rec.status === "success" ? rec.requestId : undefined;
   // /trending has no request_id yet, so no feedback is sent for it
@@ -25,7 +26,7 @@ export function App() {
       </header>
       <main>
         <LikesInput likes={likes} onAdd={add} onRemove={remove} />
-        <h2>{likes.length ? "為你推薦" : "近期趨勢"}</h2>
+        <h2>{likes.length || hasStars ? "為你推薦" : "近期趨勢"}</h2>
         <StatusMessage state={rec} />
         {rec.status === "success" && (
           <ul className="grid">

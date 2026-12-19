@@ -21,8 +21,8 @@ def ip(request: Request) -> str:
     return request.client.host if request.client else "?"
 
 
-def throttle(request: Request, *keys: str):
-    limit = int(os.environ.get("RATE_LIMIT", "60"))
+def throttle(request: Request, *keys: str, factor: int = 1):
+    limit = int(os.environ.get("RATE_LIMIT", "60")) * factor
     s = request.app.state.store
     if max(s.incr(k, 60) for k in keys) > limit:
         raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": "60"})
@@ -113,7 +113,8 @@ def github_callback(request: Request, code: str = "", state: str = "", error: st
     throttle(request, f"rl:auth:{ip(request)}")
     if error:  # user pressed "cancel" on GitHub: keep the current identity
         return RedirectResponse("/", 302)
-    if not state or not secrets.compare_digest(state, request.cookies.get(STATE_COOKIE, "")):
+    # bytes: comparing str raises TypeError on non-ASCII input
+    if not state or not secrets.compare_digest(state.encode(), request.cookies.get(STATE_COOKIE, "").encode()):
         raise HTTPException(400, "invalid state")
     try:
         uid, login, repos = fetch_github(code)
