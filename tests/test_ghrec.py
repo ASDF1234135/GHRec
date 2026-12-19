@@ -361,6 +361,27 @@ def test_qa_compares_only_with_earlier_days(tmp_path):
         check(df(10000), date(2026, 11, 4), tmp_path)  # a real drop is still caught
 
 
+def test_failed_day_is_recorded_so_a_gradual_decline_recovers(tmp_path, monkeypatch):
+    from ghrec import ingest as ig
+    monkeypatch.setattr(ig, "extract", lambda files: pl.DataFrame({"user": ["a"] * rows[0], "repo": ["o/r"] * rows[0]}))
+    monkeypatch.setattr(ig.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    rows = [100]
+    ig.ingest_day(date(2026, 10, 1), tmp_path)
+    rows[0] = 30  # below half of the baseline: fails, but the count is kept and no training file is written
+    with pytest.raises(ValueError):
+        ig.ingest_day(date(2026, 10, 2), tmp_path)
+    assert json.loads((tmp_path / "raw_events/date=2026-10-02/manifest.json").read_text())["failed"] is True
+    assert not (tmp_path / "raw_events/date=2026-10-02/events.parquet").exists()
+    rows[0] = 40  # next day is compared with 100 and 30 (avg 65), so it passes
+    ig.ingest_day(date(2026, 10, 3), tmp_path)
+
+
+class _Resp:
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read(self, *a): return b""
+
+
 class _FakeBucket:
     def __init__(self, store):
         self.store = store

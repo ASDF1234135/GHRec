@@ -47,8 +47,15 @@ def ingest_day(day: date, root: Path) -> None:
                 shutil.copyfileobj(r, f)
             files.append(p)
         df = extract(files)
-    qa = check(df, day, root)
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        qa = check(df, day, root)
+    except ValueError:
+        # Record the count (no events.parquet) so the next day's baseline follows a real, gradual decline instead of
+        # freezing on old busy days and failing forever; this day is still excluded from training and still alerts.
+        (out / "events.parquet").unlink(missing_ok=True)
+        (out / "manifest.json").write_text(json.dumps({"rows": df.height, "failed": True, "processed_at": datetime.utcnow().isoformat()}))
+        raise
     df.write_parquet(out / "events.parquet")
     (out / "manifest.json").write_text(json.dumps({**qa, "processed_at": datetime.utcnow().isoformat()}))
 
