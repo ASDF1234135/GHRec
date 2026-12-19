@@ -1,0 +1,85 @@
+/* Mobile first: one column by default; the grid adds columns by itself, only the input row needs a breakpoint. */
+:root {
+  --bg: #fff;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --border: #d1d9e0;
+  --accent: #0969da;
+  --card: #f6f8fa;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --border: #3d444d;
+    --accent: #4493f8;
+    --card: #151b23;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: clamp(15px, 2.5vw, 16px) / 1.5 system-ui, sans-serif;
+}
+.page { max-width: 960px; margin: 0 auto; padding: clamp(12px, 4vw, 32px); }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+h1 { margin: 0; font-size: clamp(1.25rem, 5vw, 1.75rem); }
+h2 { margin: 1.5rem 0 0.5rem; font-size: 1.1rem; }
+
+.btn, .chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.account { display: flex; align-items: center; gap: 8px; }
+.account img { border-radius: 50%; }
+.account small { display: block; color: var(--muted); }
+
+.likes-form label { display: block; margin: 1rem 0 0.25rem; font-weight: 600; }
+.row { display: flex; flex-direction: column; gap: 8px; }
+input {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 16px; /* below 16px iOS zooms the page on focus */
+}
+.error { min-height: 1.5em; margin: 4px 0 0; color: #d1242f; }
+@media (min-width: 640px) {
+  .row { flex-direction: row; }
+  .row input { flex: 1; }
+}
+
+.chips, .grid { list-style: none; margin: 0; padding: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding-left: 12px; border: 1px solid var(--border); border-radius: 999px; overflow-wrap: anywhere; }
+.chip button { border: 0; border-radius: 999px; background: none; padding: 0; }
+
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); }
+.card { padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow-wrap: anywhere; }
+.card a { color: var(--accent); font-weight: 600; text-decoration: none; display: inline-block; min-height: 44px; line-height: 44px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 0.85rem; }
+.tag { padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; }
+.status { min-height: 1.5em; color: var(--muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .btn, .card { transition: border-color 0.15s; }
+  .btn:hover, .card:hover { border-color: var(--accent); }
+}

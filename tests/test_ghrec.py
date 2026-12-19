@@ -75,16 +75,156 @@ def test_gate_blocks_equal_challenger(trained, monkeypatch):
     assert not run(synthetic(T), T, trained[0])["promoted"]  # same data -> no strict win over champion
 
 
-def test_api(trained, monkeypatch):
-    monkeypatch.setenv("MODEL_PATH", str(trained[0] / "champion.pkl"))
+@pytest.fixture
+def api(trained, monkeypatch):
+    """TestClient factory over https (the session cookie is Secure). Each client gets its own app state, so Redis-less store and limits are isolated."""
+    for k, v in {"MODEL_PATH": str(trained[0] / "champion.pkl"), "JWT_SECRET": "t" * 40, "GITHUB_CLIENT_ID": "cid",
+                 "GITHUB_REDIRECT_URI": "https://x.test/api/auth/github/callback"}.items():
+        monkeypatch.setenv(k, v)
     from service.app import app
-    with TestClient(app) as c:
-        body = {"likes": ["owner1/repo1", "owner2/repo2"], "session_id": "sess-12345"}
+    return lambda: TestClient(app, base_url="https://testserver")
+
+
+def _login(c, monkeypatch, uid, login, repos):
+    """Run the OAuth round trip against a faked GitHub; returns the callback response."""
+    monkeypatch.setattr("service.auth.fetch_github", lambda code: (uid, login, repos))
+    state = c.get("/auth/github/login", follow_redirects=False).cookies["ghrec_oauth_state"]
+    return c.get(f"/auth/github/callback?code=c&state={state}", follow_redirects=False)
+
+
+def test_api(api):
+    with api() as c:
+        body = {"likes": ["owner1/repo1", "owner2/repo2"]}
+        assert c.post("/recommend", json=body).status_code == 401  # no session yet
+        assert c.post("/auth/session").json() == {"kind": "anon"}
         r = c.post("/recommend", json=body)
-        assert r.status_code == 200 and len(r.json()["items"]) == 10
+        assert r.status_code == 200 and len(r.json()["items"]) == 10 and r.json()["request_id"]
         assert c.post("/recommend", json=body).json()["items"] == r.json()["items"]  # cached
         assert c.get("/health").json()["status"] == "ok"
-        assert c.get("/trending").status_code == 200
+        t = c.get("/trending")
+        assert t.status_code == 200 and t.json()["request_id"]  # public, and feedback on it can be attributed
+        assert c.post("/feedback", json={"event": "click", "request_id": r.json()["request_id"], "repo": "owner1/repo1"}).json() == {"ok": True}
+
+
+def test_api_validates_input(api):
+    with api() as c:
+        c.post("/auth/session")
+        assert c.post("/recommend", json={"likes": ["not a repo"]}).status_code == 422
+        assert c.post("/recommend", json={"likes": ["a/b"] * 101}).status_code == 422
+        assert c.post("/recommend", json={"k": 0}).status_code == 422
+        assert c.get("/trending?k=51").status_code == 422
+        assert c.post("/feedback", json={"event": "view", "request_id": "r", "repo": "a/b"}).status_code == 422
+
+
+def test_session_cookie_is_httponly_secure_and_idempotent(api):
+    with api() as c:
+        first = c.post("/auth/session")
+        flags = first.headers["set-cookie"].lower()
+        assert "httponly" in flags and "secure" in flags and "samesite=lax" in flags
+        assert "set-cookie" not in c.post("/auth/session").headers  # valid cookie: not re-issued
+
+
+def test_bad_tokens_are_rejected(api):
+    import jwt
+    now = int(datetime.now().timestamp())
+    forged = {
+        "expired": jwt.encode({"sub": "anon:x", "exp": now - 10}, "t" * 40, algorithm="HS256"),
+        "wrong key": jwt.encode({"sub": "anon:x", "exp": now + 600}, "other" * 10, algorithm="HS256"),
+        "alg none": jwt.encode({"sub": "anon:x", "exp": now + 600}, None, algorithm="none"),
+        "no exp": jwt.encode({"sub": "anon:x"}, "t" * 40, algorithm="HS256"),
+        "garbage": "not.a.jwt",
+    }
+    with api() as c:
+        for name, token in forged.items():
+            c.cookies.clear()
+            c.cookies.set("ghrec_session", token)
+            assert c.post("/recommend", json={}).status_code == 401, name
+            assert c.post("/feedback", json={"event": "click", "request_id": "r", "repo": "a/b"}).status_code == 401, name
+            assert c.post("/auth/session").json() == {"kind": "anon"}, name  # recovers with a fresh anonymous session
+
+
+def test_github_login_flow(api, monkeypatch):
+    with api() as c:
+        login = c.get("/auth/github/login", follow_redirects=False)
+        assert login.status_code == 302 and login.headers["location"].startswith("https://github.com/login/oauth/authorize?")
+        assert "scope" not in login.headers["location"] and "state=" in login.headers["location"]
+        assert c.get("/auth/github/callback?code=c&state=forged", follow_redirects=False).status_code == 400
+        assert c.get("/auth/github/callback?code=c", follow_redirects=False).status_code == 400
+
+        r = _login(c, monkeypatch, 7, "octocat", ["owner3/repo3", "owner4/repo4"])
+        assert r.status_code == 302 and r.headers["location"] == "/"
+        assert c.post("/auth/session").json() == {"kind": "github", "login": "octocat", "stars": 2}
+
+        assert c.post("/auth/logout").json() == {"ok": True}
+        assert c.post("/recommend", json={}).status_code == 401
+        assert c.post("/auth/session").json() == {"kind": "anon"}
+
+
+def test_github_errors(api, monkeypatch):
+    import httpx
+    with api() as c:
+        assert c.get("/auth/github/callback?error=access_denied", follow_redirects=False).headers["location"] == "/"
+        state = c.get("/auth/github/login", follow_redirects=False).cookies["ghrec_oauth_state"]
+        for exc, code in [(ValueError("bad code"), 400), (httpx.ConnectError("down"), 502)]:
+            def boom(_code, exc=exc): raise exc
+            monkeypatch.setattr("service.auth.fetch_github", boom)
+            assert c.get(f"/auth/github/callback?code=c&state={state}", follow_redirects=False).status_code == code
+        monkeypatch.delenv("GITHUB_CLIENT_ID")
+        assert c.get("/auth/github/login", follow_redirects=False).status_code == 503
+
+
+def test_stars_join_history_and_never_share_cache(api, monkeypatch):
+    from service.app import app
+    with api() as a, api() as b:
+        calls = []
+        orig = app.state.pipe.recommend
+        monkeypatch.setattr(app.state.pipe, "recommend", lambda names, k=10: calls.append(list(names)) or orig(names, k))
+        body = {"likes": ["owner1/repo1"]}
+        _login(a, monkeypatch, 1, "alice", ["owner3/repo3", "owner1/repo1"])
+        _login(b, monkeypatch, 2, "bob", ["owner4/repo4"])
+        a.post("/recommend", json=body); b.post("/recommend", json=body)
+        a.post("/recommend", json=body)  # same user, same history: served from cache
+        assert calls == [["owner1/repo1", "owner3/repo3"], ["owner1/repo1", "owner4/repo4"]]  # typed likes first, deduped; no cross-user cache hit
+
+
+def test_delete_me(api, monkeypatch):
+    with api() as c:
+        c.post("/auth/session")
+        assert c.delete("/me").status_code == 403  # anonymous has nothing to delete
+        _login(c, monkeypatch, 9, "carol", ["owner3/repo3"])
+        old = c.cookies["ghrec_session"]
+        assert c.delete("/me").json() == {"ok": True}
+        assert c.post("/recommend", json={}).status_code == 401  # cookie cleared
+        c.cookies.set("ghrec_session", old)
+        assert c.post("/recommend", json={}).status_code == 401  # the old JWT itself is revoked
+        c.cookies.clear()
+        assert c.post("/auth/session").json() == {"kind": "anon"}
+        _login(c, monkeypatch, 9, "carol", [])
+        assert c.post("/auth/session").json()["stars"] == 0  # stars were removed, not just hidden
+
+
+def test_rate_limits_dont_reset_with_a_new_session(api, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT", "2")
+    with api() as c:
+        assert [c.post("/auth/session").status_code for _ in range(3)] == [200, 200, 429]
+        assert c.post("/auth/session").headers["retry-after"] == "60"
+
+
+def test_feedback_is_rate_limited_and_non_ascii_state_is_a_400(api, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT", "1")  # feedback allows 5x
+    with api() as c:
+        fb = {"event": "impression", "request_id": "r", "repo": "owner1/repo1"}
+        c.post("/auth/session")
+        assert [c.post("/feedback", json=fb).status_code for _ in range(6)] == [200] * 5 + [429]
+        monkeypatch.setenv("RATE_LIMIT", "60")
+        assert c.get("/auth/github/callback", params={"code": "c", "state": "é"}, follow_redirects=False).status_code == 400
+
+
+def test_service_refuses_to_start_without_jwt_secret(api, monkeypatch):
+    monkeypatch.delenv("JWT_SECRET")
+    with pytest.raises(KeyError):
+        with api():
+            pass
 
 
 CUT = T - timedelta(days=7)

@@ -12,7 +12,7 @@ python -m ghrec.ingest 2026-10-11 2026-11-09 --root data      # backfill; a day 
 GITHUB_TOKEN=... python -m ghrec.enrich --root data --limit 5000   # repo metadata (read-only token, no scopes)
 python -m ghrec.features 2026-11-10 --root data               # point-in-time feature tables
 python -m ghrec.train --root data --T 2026-11-10 --spans 30,9,6,3 --k 2,3 --artifacts artifacts/real
-MODEL_PATH=artifacts/real/champion.pkl uvicorn service.app:app   # needs ".[service]"
+JWT_SECRET=<32+ chars> COOKIE_SECURE=0 MODEL_PATH=artifacts/real/champion.pkl uvicorn service.app:app   # needs ".[service]"; COOKIE_SECURE=0 only for http://localhost; web/ proxies to :8000
 ```
 
 A model is promoted only if it beats ItemKNN alone and the current champion.
