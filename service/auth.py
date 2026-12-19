@@ -41,7 +41,7 @@ def _cookie(resp: Response, key: str, value: str, max_age: int):
 
 def _issue(resp: Response, sub: str, login: str | None = None):
     now = int(time.time())
-    claims = {"sub": sub, "iat": now, "exp": now + TTL, **({"login": login} if login else {})}
+    claims = {"sub": sub, "iat": now, "exp": now + TTL, "ts": time.time_ns(), **({"login": login} if login else {})}
     _cookie(resp, COOKIE, jwt.encode(claims, secret(), algorithm="HS256"), TTL)
 
 
@@ -50,9 +50,13 @@ def claims(request: Request) -> dict | None:
     if not token:
         return None
     try:  # algorithms is pinned so a forged alg=none token is rejected
-        return jwt.decode(token, secret(), algorithms=["HS256"], options={"require": ["exp", "sub"]})
+        c = jwt.decode(token, secret(), algorithms=["HS256"], options={"require": ["exp", "sub", "ts"]})
     except jwt.PyJWTError:
         return None
+    # DELETE /me revokes every token issued before it (a JWT is stateless, so clearing the cookie alone revokes nothing)
+    if c["sub"].startswith("gh:") and (r := request.app.state.store.get(f"revoked:{c['sub']}")) and c["ts"] <= int(r):
+        return None
+    return c
 
 
 def current(request: Request) -> dict:
@@ -142,5 +146,6 @@ def delete_me(request: Request, response: Response):
     if not c["sub"].startswith("gh:"):
         raise HTTPException(403, "github login required")
     request.app.state.store.delete(f"stars:{c['sub']}")
+    request.app.state.store.set(f"revoked:{c['sub']}", str(time.time_ns()), TTL)
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}

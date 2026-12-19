@@ -46,7 +46,7 @@ class Store:
     def incr(self, k, ttl):
         if self.r:
             n = self.r.incr(k)
-            if n == 1:
+            if n == 1 or self.r.ttl(k) < 0:  # a crash between INCR and EXPIRE would leave a counter that never resets
                 self.r.expire(k, ttl)
             return n
         exp, n = self.d.get(k, (0, 0))

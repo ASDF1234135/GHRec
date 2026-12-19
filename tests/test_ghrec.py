@@ -192,8 +192,12 @@ def test_delete_me(api, monkeypatch):
         c.post("/auth/session")
         assert c.delete("/me").status_code == 403  # anonymous has nothing to delete
         _login(c, monkeypatch, 9, "carol", ["owner3/repo3"])
+        old = c.cookies["ghrec_session"]
         assert c.delete("/me").json() == {"ok": True}
         assert c.post("/recommend", json={}).status_code == 401  # cookie cleared
+        c.cookies.set("ghrec_session", old)
+        assert c.post("/recommend", json={}).status_code == 401  # the old JWT itself is revoked
+        c.cookies.clear()
         assert c.post("/auth/session").json() == {"kind": "anon"}
         _login(c, monkeypatch, 9, "carol", [])
         assert c.post("/auth/session").json()["stars"] == 0  # stars were removed, not just hidden
