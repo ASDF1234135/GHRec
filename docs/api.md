@@ -61,8 +61,8 @@ JWT claims：
 | `GET /auth/github/callback` | 無（OAuth 回呼） | 由 GitHub 導回 | ⚠️ 只對模擬的 GitHub 測過，尚未用真的 OAuth App 驗證 |
 | `POST /auth/logout` | 有 cookie 即可 | 「登出」按鈕 | ✅ |
 | `DELETE /me` | GitHub 身分 | 尚未使用 | ✅ |
-| `POST /recommend` | 需要 | 有喜歡清單時 | ✅ |
-| `GET /trending` | 公開 | 清單為空時 | ✅ |
+| `POST /recommend` | 需要 | 有喜歡清單或 GitHub star 時 | ✅ |
+| `GET /trending` | 公開 | 沒有清單也沒有 star 時 | ✅ |
 | `POST /feedback` | 需要 | 曝光、點擊 | ✅ |
 | `GET /similar/{owner}/{repo}` | 公開 | 尚未使用 | ❌ |
 | `GET /health` | 公開 | 不使用 | ✅ |
@@ -142,7 +142,7 @@ JWT claims：
 
 | 欄位 | 型別 | 限制 | 說明 |
 | --- | --- | --- | --- |
-| `likes` | string[] | 最多 100 筆；每筆 `owner/name`（`[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`） | 使用者手動輸入的喜歡 repo。可為空，但前端清單為空時改打 `/trending`。不認識的 repo 會被忽略 |
+| `likes` | string[] | 最多 100 筆；每筆 `owner/name`（`[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`） | 使用者手動輸入的喜歡 repo。可為空：前端在清單為空**且**沒有 GitHub star 時才改打 `/trending`（有 star 時清單為空也打 `/recommend`，歷史就是 star）。不認識的 repo 會被忽略 |
 | `k` | integer | 1–50，預設 10 | 回傳筆數 |
 
 回應 200：
@@ -194,7 +194,8 @@ JWT claims：
 - 回應 200 `{"ok": true}`；session 取自 cookie，不收 `session_id`
 - 前端以 `fetch(..., {keepalive: true})` 送出，**不看回應、不重試、失敗不顯示**，所以後端可以非同步處理，也不必擔心重複送（前端每張卡片每次結果只送一次 impression，點擊每次點一次）
 - 後端寫事件時帶上 `sub` 的加鹽雜湊（不是明碼）與 A/B 組別
-- 錯誤：401、422
+- 限流：依 `sub` 與 IP，每分鐘超過 `RATE_LIMIT` 的 5 倍（預設 300）回 429；曝光每張卡片送一次，所以比 `/recommend` 寬鬆。前端忽略失敗
+- 錯誤：401、422、429
 
 ### `GET /similar/{owner}/{repo}`
 
@@ -249,6 +250,7 @@ POST /recommend（重試一次）
 | `RATE_LIMIT` | 已有 | 每分鐘次數，預設 60 |
 | `JWT_SECRET` | 新增，**必填** | 簽章金鑰，放密鑰服務；未設定時服務啟動即失敗；輪替會使所有 session 失效 |
 | `SUB_SALT` | 新增，選填 | 回饋事件中 `sub` 雜湊的鹽；未設定時用 `JWT_SECRET`（輪替金鑰會讓雜湊改變，正式環境請另設） |
+| `FORWARDED_ALLOW_IPS` | 新增（uvicorn 內建），**上線必設** | 代理（CDN/LB）的位址。後端以 `request.client.host` 做 IP 限流；在代理後不設的話所有使用者共用同一個 IP，`/auth/session`（每次載入頁面都呼叫）一分鐘 60 次就會讓全站 429。Dockerfile 的 uvicorn 預設只信任 127.0.0.1 |
 | `COOKIE_SECURE` | 新增，選填 | 設為 `0` 才關閉 cookie 的 `Secure`，僅限本機 http 開發 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 新增 | dev 與 prod 各一個 OAuth App |
 | `GITHUB_REDIRECT_URI` | 新增 | callback 的完整 URL，需與 OAuth App 設定一致 |

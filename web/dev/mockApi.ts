@@ -30,7 +30,7 @@ export function mockApi(): Plugin {
         }
         if (path === "/auth/logout") return json(200, { ok: true }, { "Set-Cookie": "mock=; Path=/; Max-Age=0" });
         if (!kind) return json(401, { detail: "unauthorized" });
-        if (path === "/trending") return json(200, { items: items(6, 0) });
+        if (path === "/trending") return json(200, { items: items(6, 0), request_id: Math.random().toString(16).slice(2, 14) });
         if (path === "/recommend") {
           let body = "";
           req.on("data", (c) => (body += c));
