@@ -2,12 +2,65 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-20 總結：QA 缺口、資料來源、CD 與決定
+
+### 決定
+
+- **29 天 QA 缺口（09-18 到 10-26 之間）不補。** 原因是 GH Archive 每日筆數從約 25 萬降到約 5 萬（原始檔本身縮小，10-26 中午有斷崖），補進去會讓訓練偏向舊的高密度分佈。縮水的上游原因未查。
+- **QA 基準修正（#4）：** 沒過 QA 的日子也寫 `manifest.json`（`rows`、`failed: true`），不寫 `events.parquet`，基準因此能跟著緩降。取捨：突然大跌只在第一天告警，持續偏低時第二天可能通過。
+- **訓練資料只來自 GitHub**（GH Archive 事件加 GitHub GraphQL 的 repo 中繼資料），**本專案使用者互動不納入。** `/feedback` 只寫日誌。spec 把「事件回饋」列為必做，與此不一致，spec 待改。
+- **目標狀態：** 重訓、gate、MLflow 都在雲端 prod；dev 是基礎設施變更上線前的驗證環境。目前雲端只有資料這一半，重訓與 gate 在本機（`artifacts/`），`deploy/production.json` 仍是 12-15 的舊紀錄。
+- **dev 保留但關著**（排程 DISABLED），映像與 prod 同為 `5412d0e`。dev 與 prod 在同一個 AWS 帳號，名稱前綴只是軟隔離。
+- **部署採兩段式：** 日常換映像標籤自動（dev 直接，prod 要核准）；結構性變更（IAM、新服務）維持本機手動 `terraform apply`，不給 CI 建立 IAM 的權限。
+
+### 完成
+
+- 12-16 一直沒人擷取，手動補入 prod S3（54,125 筆，QA 通過）。
+- PR #4 到 #9 皆已 merge：QA 修正與部署（#4）、state 搬 S3 加 OIDC 角色（#5）、state bucket 納入 Terraform（#6）、CD 的 plan 與建映像（#7）、部署角色與 apply workflow（#8）、dev 換映像（#9）。
+- 角色：`ghrec-ci`（唯讀，PR 與 main 可用）、`ghrec-ci-build`（只有 main 能推 ECR）、`ghrec-deploy-dev`／`-prod`（只能註冊任務定義、更新排程、PassRole 三個任務角色、寫該環境 state，只認 `environment:<env>` 主體）。
+- 踩到的坑：此 repo 使用不可變 OIDC 主體（`repo:ASDF1234135@120763521/GHRec@1462416788`），一般的 `repo:owner/name` 不會匹配；`configure-aws-credentials` 的輸入是 `role-to-assume`；GitHub 環境不存在時會自動建出沒有保護的環境，所以環境要先建；PR 的 mergeable 狀態有時過期，要推新 commit 才會更新；我的 token 不能管 secret 與環境，由你在網頁設定。
+- 實測：#9 merge 後，`apply-dev` 的檢查與 apply 成功（任務定義第 3 版，映像 `ghrec-dev:5412d0e`），`apply-prod` 檢查無變更而略過，沒有要求核准。
+
+### 尚未驗證
+
+- prod 的核准流程（下一次改 prod 映像標籤時才會第一次出現）。
+- main 上的建映像 job（只在 `ghrec/`、`service/`、`Dockerfile`、`pyproject.toml` 變動時觸發）。
+- 違規變更被擋下的情況（只用真實 dev plan 驗過判斷邏輯，沒故意製造失敗）。
+- 12-21 03:00 UTC 的排程。
+
+### 進度總表（2026-12-20）
+
+| 項目 | 狀態 |
+| --- | --- |
+| 每日資料平台（prod 排程啟用） | 已部署，運作中 |
+| Terraform state 在 S3 | 已完成 |
+| CI：plan、建映像、換映像自動部署（dev 已驗證） | 已完成，prod 核准與建映像待實測 |
+| 29 天 QA 缺口 | 已決定不補，QA 基準已修 |
+| 重訓與 gate 上雲 | 未開始（目前在本機） |
+| MLflow 伺服器 | 未部署；App Runner 不可用，部署方式待決定 |
+| API、Redis、前端（CloudFront） | 程式有，Terraform 未寫，未部署 |
+| GitHub OAuth 實測 | 未做，需要你建 OAuth App |
+| `deploy/production.json` | 仍是 12-15 舊紀錄 |
+
+### 待辦（建議順序）
+
+1. 看 12-21 03:00 UTC 排程與告警信。
+2. 預算加費用篩選，分開 prod 與 dev。
+3. 用新一週資料重驗召回率（0.36 是在測試週挑出來的）。
+4. 分群指標（新使用者、新 repo、冷門語言），gate 要用。
+5. 重訓上雲：每週 ECS 任務，從 S3 讀寫，gate 通過才開 PR 更新 `production.json`。
+6. 決定並部署 MLflow。
+7. 申請 GPU 配額（雙塔、LightGCN 需要，審核可能數天）。
+8. API 與前端部署，建 GitHub OAuth App 並實測登入。
+9. 監控、漂移報告、runbook。
+10. 更新 spec：事件回饋與「使用者互動不納入」的不一致。
+
 ## 2026-12-20：兩段式部署角色
 
 - 部署角色 `ghrec-deploy-dev`、`ghrec-deploy-prod` 已建（`infra/ci`）：只能註冊任務定義、更新排程指向、PassRole 三個任務角色、寫該環境的 state；沒有任何建立或修改 IAM 的權限。信任政策只認 `environment:dev` / `environment:prod` 這個 OIDC 主體。
 - 日常換映像標籤走 `deploy.yml`：merge 後先 dev 再 prod，plan 含任務定義與排程以外的變更就拒絕並要求手動 apply。結構性變更（IAM、新服務）維持本機手動 `terraform apply`。
 - **上線前提**：GitHub 環境 `dev`、`prod` 必須先建好（`prod` 要有必要審核者，部署分支限 main）。工作流程引用不存在的環境時，GitHub 會自動建出沒有保護的環境。
-- 尚未實測：dev 全流程驗證要等環境建好與 `ALERT_EMAIL` 設定後。
+- 已在 dev 實測成功（PR #9），見 12-20 總結。
 
 ## 2026-12-20：CD 前半（PR 上 plan、main 上建映像）
 
@@ -25,9 +78,9 @@
 
 ## 2026-12-20：QA 基準修正部署、state 搬 S3、CI 的 OIDC 角色
 
-- PR #4（失敗日也寫 manifest，基準跟著緩降）已部署：映像 `ghrec-prod:5412d0e`，任務定義第 3 版，排程仍啟用。尚未用排程驗證，看 12-21 03:00 UTC 那次。
+- PR #4（失敗日也寫 manifest，基準跟著緩降）已部署：映像 `ghrec-prod:5412d0e`，任務定義第 3 版，排程仍啟用。12-20 03:00 UTC 的排程已跑完，寫出 `features/asof=2026-12-20`。
 - 12-16 一直沒人擷取（回補到 12-15，排程從 12-17 起），已手動補入 prod S3（54,125 筆，QA 通過）。
-- 29 天 QA 失敗的原因：GH Archive 每日筆數從約 25 萬降到約 5 萬（原始檔本身縮小），失敗日不寫檔，基準停在舊的高值。這 29 天尚未補，補與不補待決定。
+- 29 天 QA 失敗的原因：GH Archive 每日筆數從約 25 萬降到約 5 萬（原始檔本身縮小），失敗日不寫檔，基準停在舊的高值。這 29 天**決定不補**（見 12-20 總結）。
 - Terraform state 搬到 `s3://ghrec-tfstate-643356384256`（版本控制、加密、`use_lockfile`）。dev、prod 搬完 `plan` 皆無變更。搬遷前的本機 state 備份在 `infra_backup/tfstate_pre_s3/`（不進 git）。
 - 新增 `infra/ci`：GitHub OIDC provider 與角色 `ghrec-ci`（唯讀加推 `ghrec-*` ECR），只信任此 repo 的 pull_request 與 main。**沒有 apply 角色。**
 - 部署仍是手動：本機建映像、推 ECR、`terraform apply`。
