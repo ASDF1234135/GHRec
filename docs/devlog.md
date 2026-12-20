@@ -2,6 +2,11 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-20：PR #4、#5 合併，state bucket 納入 Terraform
+
+- PR #4、#5 以 squash 合併到 `main`（`f58d957`、`ef2a3a7`）。prod 上跑的映像 `ghrec-prod:5412d0e` 是 #4 合併前分支上的 commit，程式內容相同。
+- `ghrec-tfstate-643356384256` 原本用 CLI 建立，現在 import 進 `infra/ci`（bucket、版本控制、加密、封鎖公開存取），`plan` 無變更，並加 `prevent_destroy`。這個 bucket 的 state 就存在它自己裡面，所以不能 `terraform destroy` `infra/ci`。
+
 ## 2026-12-20：QA 基準修正部署、state 搬 S3、CI 的 OIDC 角色
 
 - PR #4（失敗日也寫 manifest，基準跟著緩降）已部署：映像 `ghrec-prod:5412d0e`，任務定義第 3 版，排程仍啟用。尚未用排程驗證，看 12-21 03:00 UTC 那次。
