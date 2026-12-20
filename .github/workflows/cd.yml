@@ -13,6 +13,7 @@ permissions:
 env:
   AWS_REGION: ap-southeast-2
   ROLE: arn:aws:iam::643356384256:role/ghrec-ci
+  BUILD_ROLE: arn:aws:iam::643356384256:role/ghrec-ci-build
 jobs:
   plan:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -40,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-assume: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
+        with: { role-to-assume: "${{ env.BUILD_ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
       # The image has no champion model (artifacts/ is not in git): fine for the data jobs. The API image needs the promote step first.
