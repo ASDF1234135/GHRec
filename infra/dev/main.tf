@@ -1,6 +1,11 @@
 # dev: small, 2 weeks of raw data, schedule off until you turn it on. Use a separate AWS account/profile from prod.
-# State is local; before sharing, add: backend "s3" { bucket = "...", key = "ghrec/dev.tfstate", region = "..." }
 terraform {
+  backend "s3" {
+    bucket       = "ghrec-tfstate-643356384256"
+    key          = "ghrec/dev.tfstate"
+    region       = "ap-southeast-2"
+    use_lockfile = true
+  }
   required_providers {
     aws = { source = "hashicorp/aws", version = "~> 5.0" }
   }
