@@ -1,0 +1,56 @@
+# CD, first half: show what a PR would change in AWS, and publish the image on merge. Applying is still manual (no apply role yet).
+# Needs one repo secret: ALERT_EMAIL (the SNS subscription address; keeps it out of git).
+name: cd
+on:
+  pull_request:
+    paths: ["infra/**", ".github/workflows/cd.yml"]
+  push:
+    branches: [main]
+    paths: ["ghrec/**", "service/**", "Dockerfile", "pyproject.toml"]
+permissions:
+  id-token: write
+  contents: read
+env:
+  AWS_REGION: ap-southeast-2
+  ROLE: arn:aws:iam::643356384256:role/ghrec-ci
+  BUILD_ROLE: arn:aws:iam::643356384256:role/ghrec-ci-build
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, prod, ci]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
+      - working-directory: infra/${{ matrix.env }}
+        env:
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          # an empty address would plan a bogus SNS subscription change
+          [ "${{ matrix.env }}" = ci ] || [ -n "$TF_VAR_alert_email" ] || { echo "repo secret ALERT_EMAIL is not set"; exit 1; }
+          terraform init -input=false
+          # -lock=false: the role is read-only, so it cannot write the state lock file
+          terraform plan -input=false -lock=false -no-color 2>&1 | tee plan.txt
+          { echo "### terraform plan: ${{ matrix.env }}"; echo '```'; grep -E '^(Plan:|No changes|  # )' plan.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  image:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: "${{ env.BUILD_ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      # The image has no champion model (artifacts/ is not in git): fine for the data jobs. The API image needs the promote step first.
+      - run: |
+          tag=${GITHUB_SHA::7}
+          for env in dev prod; do
+            docker build -t ${{ steps.ecr.outputs.registry }}/ghrec-$env:$tag .
+            docker push ${{ steps.ecr.outputs.registry }}/ghrec-$env:$tag
+          done
+          echo "pushed tag $tag" >> "$GITHUB_STEP_SUMMARY"

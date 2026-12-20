@@ -12,8 +12,10 @@ terraform {
   }
 }
 
-variable "github_repo" {
-  default = "ASDF1234135/GHRec"
+# The repo uses immutable OIDC subjects (gh api repos/<repo>/actions/oidc/customization/sub), so the claim carries numeric ids
+# and survives a rename; a plain "repo:owner/name" never matches.
+variable "github_sub_prefix" {
+  default = "repo:ASDF1234135@120763521/GHRec@1462416788"
 }
 
 provider "aws" {
@@ -60,20 +62,29 @@ resource "aws_iam_openid_connect_provider" "github" {
   client_id_list = ["sts.amazonaws.com"]
 }
 
+locals {
+  trust = { for name, subs in {
+    ci    = ["pull_request", "ref:refs/heads/main"]
+    build = ["ref:refs/heads/main"]
+    } : name => jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect    = "Allow"
+        Action    = "sts:AssumeRoleWithWebIdentity"
+        Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
+        Condition = {
+          StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
+          StringLike   = { "token.actions.githubusercontent.com:sub" = [for x in subs : "${var.github_sub_prefix}:${x}"] }
+        }
+      }]
+    })
+  }
+}
+
+# Read-only: plan on pull requests and on main.
 resource "aws_iam_role" "ci" {
-  name = "ghrec-ci"
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Action    = "sts:AssumeRoleWithWebIdentity"
-      Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
-      Condition = {
-        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = ["repo:${var.github_repo}:pull_request", "repo:${var.github_repo}:ref:refs/heads/main"] }
-      }
-    }]
-  })
+  name               = "ghrec-ci"
+  assume_role_policy = local.trust.ci
 }
 
 resource "aws_iam_role_policy_attachment" "read" {
@@ -81,9 +92,15 @@ resource "aws_iam_role_policy_attachment" "read" {
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
+# Push images: main only, so a pull request cannot publish to ECR.
+resource "aws_iam_role" "build" {
+  name               = "ghrec-ci-build"
+  assume_role_policy = local.trust.build
+}
+
 resource "aws_iam_role_policy" "ecr_push" {
   name = "ecr-push"
-  role = aws_iam_role.ci.id
+  role = aws_iam_role.build.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -99,4 +116,8 @@ resource "aws_iam_role_policy" "ecr_push" {
 
 output "ci_role_arn" {
   value = aws_iam_role.ci.arn
+}
+
+output "build_role_arn" {
+  value = aws_iam_role.build.arn
 }
