@@ -2,6 +2,15 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-20：CD 前半（PR 上 plan、main 上建映像）
+
+- PR #6 合併：state bucket 納入 `infra/ci`。
+- 決定 29 天 QA 缺口不補；QA 基準已在 #4 修正。
+- 新增 `.github/workflows/cd.yml`：PR 動到 `infra/` 時，用 OIDC 角色 `ghrec-ci` 對 dev、prod、ci 各跑一次 `terraform plan`（唯讀，`-lock=false`），結果放在 job summary；push 到 main 時建映像，以 commit 前 7 碼為 tag 推到 `ghrec-dev` 與 `ghrec-prod`。
+- 映像標籤改記在 `infra/{dev,prod}/image.auto.tfvars`，部署 = 改這個檔的 PR，不用再帶 `-var image`。目前 prod 是 `5412d0e`，dev 是 `d73eb6c`。
+- 需要 repo secret `ALERT_EMAIL`，否則 dev、prod 的 plan job 會因缺少變數失敗。
+- 還沒有 apply：沒有 apply 角色，也沒有綁 GitHub 環境的手動核准。建出來的映像沒有 champion，只能給資料任務用。
+
 ## 2026-12-20：PR #4、#5 合併，state bucket 納入 Terraform
 
 - PR #4、#5 以 squash 合併到 `main`（`f58d957`、`ef2a3a7`）。prod 上跑的映像 `ghrec-prod:5412d0e` 是 #4 合併前分支上的 commit，程式內容相同。
