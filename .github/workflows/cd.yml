@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
       - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-arn: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
+        with: { role-to-assume: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
       - working-directory: infra/${{ matrix.env }}
         env:
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-arn: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
+        with: { role-to-assume: "${{ env.ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
       # The image has no champion model (artifacts/ is not in git): fine for the data jobs. The API image needs the promote step first.
