@@ -31,6 +31,8 @@ jobs:
         env:
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
         run: |
+          # an empty address would plan a bogus SNS subscription change
+          [ "${{ matrix.env }}" = ci ] || [ -n "$TF_VAR_alert_email" ] || { echo "repo secret ALERT_EMAIL is not set"; exit 1; }
           terraform init -input=false
           # -lock=false: the role is read-only, so it cannot write the state lock file
           terraform plan -input=false -lock=false -no-color 2>&1 | tee plan.txt
