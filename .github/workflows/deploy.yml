@@ -1,0 +1,25 @@
+# CD, second half: apply the image swap after a merge. Needs the GitHub environments `dev` and `prod` to exist first, with `prod`
+# requiring a reviewer and deployments limited to main: an environment that does not exist is created WITHOUT protection.
+# The deploy roles can only register a task definition and repoint the schedule, and the guard below refuses any other change,
+# so structural changes (IAM, new services) stay a manual local `terraform apply`.
+name: deploy
+on:
+  push:
+    branches: [main]
+    paths: ["infra/dev/**", "infra/prod/**", "infra/modules/**"]
+permissions:
+  id-token: write
+  contents: read
+concurrency: deploy
+env:
+  AWS_REGION: ap-southeast-2
+jobs:
+  apply-dev:
+    uses: ./.github/workflows/apply-one.yml
+    with: { env: dev }
+    secrets: inherit
+  apply-prod:
+    needs: apply-dev
+    uses: ./.github/workflows/apply-one.yml
+    with: { env: prod }
+    secrets: inherit
