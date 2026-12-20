@@ -2,6 +2,13 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-20：兩段式部署角色
+
+- 部署角色 `ghrec-deploy-dev`、`ghrec-deploy-prod` 已建（`infra/ci`）：只能註冊任務定義、更新排程指向、PassRole 三個任務角色、寫該環境的 state；沒有任何建立或修改 IAM 的權限。信任政策只認 `environment:dev` / `environment:prod` 這個 OIDC 主體。
+- 日常換映像標籤走 `deploy.yml`：merge 後先 dev 再 prod，plan 含任務定義與排程以外的變更就拒絕並要求手動 apply。結構性變更（IAM、新服務）維持本機手動 `terraform apply`。
+- **上線前提**：GitHub 環境 `dev`、`prod` 必須先建好（`prod` 要有必要審核者，部署分支限 main）。工作流程引用不存在的環境時，GitHub 會自動建出沒有保護的環境。
+- 尚未實測：dev 全流程驗證要等環境建好與 `ALERT_EMAIL` 設定後。
+
 ## 2026-12-20：CD 前半（PR 上 plan、main 上建映像）
 
 - PR #6 合併：state bucket 納入 `infra/ci`。

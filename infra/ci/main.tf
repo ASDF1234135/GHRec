@@ -114,10 +114,73 @@ resource "aws_iam_role_policy" "ecr_push" {
   })
 }
 
+# Deploy roles: swap the image of the daily task and nothing else. They can register a task definition, repoint the schedule at it
+# and pass the three task roles to ECS/Scheduler; there is no iam:Create*/Put*/Attach*, so a plan that touches anything else fails
+# with AccessDenied instead of applying. Only a job running in the GitHub environment of the same name can assume them
+# (prod requires a reviewer; see .github/workflows/cd.yml). Structural changes (new services, IAM) stay a manual local apply.
+resource "aws_iam_role" "deploy" {
+  for_each = toset(["dev", "prod"])
+  name     = "ghrec-deploy-${each.key}"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "${var.github_sub_prefix}:environment:${each.key}"
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "deploy_read" {
+  for_each   = aws_iam_role.deploy
+  role       = each.value.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+resource "aws_iam_role_policy" "deploy" {
+  for_each = aws_iam_role.deploy
+  name     = "deploy"
+  role     = each.value.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition"], Resource = "*" }, # no resource-level support
+      {
+        Effect   = "Allow"
+        Action   = "scheduler:UpdateSchedule"
+        Resource = "arn:aws:scheduler:ap-southeast-2:${data.aws_caller_identity.me.account_id}:schedule/default/ghrec-${each.key}-daily"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "iam:PassRole"
+        Resource = [for r in ["exec", "task", "scheduler"] : "arn:aws:iam::${data.aws_caller_identity.me.account_id}:role/ghrec-${each.key}-${r}"]
+        Condition = {
+          StringEquals = { "iam:PassedToService" = ["ecs-tasks.amazonaws.com", "scheduler.amazonaws.com"] }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:DeleteObject"]
+        Resource = ["${aws_s3_bucket.tfstate.arn}/ghrec/${each.key}.tfstate", "${aws_s3_bucket.tfstate.arn}/ghrec/${each.key}.tfstate.tflock"]
+      },
+    ]
+  })
+}
+
 output "ci_role_arn" {
   value = aws_iam_role.ci.arn
 }
 
 output "build_role_arn" {
   value = aws_iam_role.build.arn
+}
+
+output "deploy_role_arns" {
+  value = { for k, r in aws_iam_role.deploy : k => r.arn }
 }
