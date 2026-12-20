@@ -7,7 +7,36 @@ permissions:
   id-token: write
   contents: read
 jobs:
+  # Read-only plan with the guard, before any approval is asked: no change means nothing to approve, a forbidden change fails here.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_wrapper: false }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::643356384256:role/ghrec-ci
+          aws-region: ap-southeast-2
+      - id: plan
+        working-directory: infra/${{ inputs.env }}
+        env:
+          TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          [ -n "$TF_VAR_alert_email" ] || { echo "repo secret ALERT_EMAIL is not set"; exit 1; }
+          terraform init -input=false
+          terraform plan -input=false -lock=false -out=tfplan -no-color | grep -E '^(Plan:|No changes|  # )' || true
+          terraform show -json tfplan > plan.json
+          q='.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"])'
+          changed=$(jq -r "[$q] | length" plan.json)
+          other=$(jq -r "[$q | select(.type != \"aws_ecs_task_definition\" and .type != \"aws_scheduler_schedule\") | .address] | join(\", \")" plan.json)
+          [ -z "$other" ] || { echo "::error::plan also changes: $other. Only the image swap is automated; apply this one by hand."; exit 1; }
+          echo "changed=$([ "$changed" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   apply:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
     runs-on: ubuntu-latest
     environment: ${{ inputs.env }}
     steps:
@@ -22,12 +51,7 @@ jobs:
         env:
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
         run: |
-          [ -n "$TF_VAR_alert_email" ] || { echo "repo secret ALERT_EMAIL is not set"; exit 1; }
           terraform init -input=false
           terraform plan -input=false -out=tfplan -no-color | grep -E '^(Plan:|No changes|  # )' || true
-          terraform show -json tfplan > plan.json
-          changed=$(jq -r '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"])] | length' plan.json)
-          [ "$changed" -gt 0 ] || { echo "nothing to apply"; exit 0; }
-          other=$(jq -r '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | select(.type != "aws_ecs_task_definition" and .type != "aws_scheduler_schedule") | .address] | join(", ")' plan.json)
-          [ -z "$other" ] || { echo "::error::plan also changes: $other. Only the image swap is automated; apply this one by hand."; exit 1; }
+          # the role has no IAM rights, so anything beyond the image swap fails here with AccessDenied
           terraform apply -input=false tfplan
