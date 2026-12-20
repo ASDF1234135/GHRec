@@ -2,6 +2,15 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-20：QA 基準修正部署、state 搬 S3、CI 的 OIDC 角色
+
+- PR #4（失敗日也寫 manifest，基準跟著緩降）已部署：映像 `ghrec-prod:5412d0e`，任務定義第 3 版，排程仍啟用。尚未用排程驗證，看 12-21 03:00 UTC 那次。
+- 12-16 一直沒人擷取（回補到 12-15，排程從 12-17 起），已手動補入 prod S3（54,125 筆，QA 通過）。
+- 29 天 QA 失敗的原因：GH Archive 每日筆數從約 25 萬降到約 5 萬（原始檔本身縮小），失敗日不寫檔，基準停在舊的高值。這 29 天尚未補，補與不補待決定。
+- Terraform state 搬到 `s3://ghrec-tfstate-643356384256`（版本控制、加密、`use_lockfile`）。dev、prod 搬完 `plan` 皆無變更。搬遷前的本機 state 備份在 `infra_backup/tfstate_pre_s3/`（不進 git）。
+- 新增 `infra/ci`：GitHub OIDC provider 與角色 `ghrec-ci`（唯讀加推 `ghrec-*` ECR），只信任此 repo 的 pull_request 與 main。**沒有 apply 角色。**
+- 部署仍是手動：本機建映像、推 ECR、`terraform apply`。
+
 ## 2026-12-18：首次排程失敗、修正與部署
 
 - 03:00 UTC 首次排程觸發，擷取 12-17 成功並推上 S3，補齊步驟因 12-17 資料有 3 筆 repo 為空而崩潰（`TypeError`），任務 exit 1，告警信已收到。

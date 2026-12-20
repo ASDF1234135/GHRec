@@ -1,6 +1,11 @@
 # prod: full history. The schedule stays off until one manual run has succeeded; then set it to true. Use a separate AWS account/profile from dev.
-# State is local; before sharing, add: backend "s3" { bucket = "...", key = "ghrec/prod.tfstate", region = "..." }
 terraform {
+  backend "s3" {
+    bucket       = "ghrec-tfstate-643356384256"
+    key          = "ghrec/prod.tfstate"
+    region       = "ap-southeast-2"
+    use_lockfile = true
+  }
   required_providers {
     aws = { source = "hashicorp/aws", version = "~> 5.0" }
   }
