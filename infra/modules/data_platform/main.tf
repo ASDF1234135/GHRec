@@ -188,6 +188,8 @@ resource "aws_iam_role_policy" "scheduler" {
     Statement = [
       { Effect = "Allow", Action = ["ecs:RunTask"], Resource = "arn:aws:ecs:${data.aws_region.current.name}:${data.aws_caller_identity.me.account_id}:task-definition/${aws_ecs_task_definition.daily.family}:*" },
       { Effect = "Allow", Action = ["iam:PassRole"], Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn] },
+      # RunTask with propagated tags is denied without this
+      { Effect = "Allow", Action = ["ecs:TagResource"], Resource = "arn:aws:ecs:${data.aws_region.current.name}:${data.aws_caller_identity.me.account_id}:task/${aws_ecs_cluster.this.name}/*", Condition = { StringEquals = { "ecs:CreateAction" = "RunTask" } } },
     ]
   })
 }
@@ -208,6 +210,7 @@ resource "aws_scheduler_schedule" "daily" {
     ecs_parameters {
       task_definition_arn = aws_ecs_task_definition.daily.arn
       launch_type         = "FARGATE"
+      propagate_tags      = "TASK_DEFINITION" # without it the Fargate cost carries no env tag
       network_configuration {
         subnets          = data.aws_subnets.default.ids
         security_groups  = [aws_security_group.jobs.id]
@@ -275,6 +278,14 @@ resource "aws_budgets_budget" "monthly" {
   limit_amount = tostring(var.monthly_budget_usd)
   limit_unit   = "USD"
   time_unit    = "MONTHLY"
+
+  dynamic "cost_filter" {
+    for_each = var.budget_tag_filter ? [1] : []
+    content {
+      name   = "TagKeyValue"
+      values = [format("user:env$%s", trimprefix(var.prefix, "ghrec-"))]
+    }
+  }
 
   notification {
     comparison_operator        = "GREATER_THAN"
