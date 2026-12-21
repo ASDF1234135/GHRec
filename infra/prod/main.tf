@@ -36,6 +36,9 @@ variable "mlflow_image" {
 
 provider "aws" {
   region = var.region
+  default_tags {
+    tags = { env = "prod" }
+  }
 }
 
 module "data_platform" {

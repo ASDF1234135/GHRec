@@ -2,6 +2,13 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-21：GPU 配額確認、預算分環境
+
+- 12-21 03:00 UTC 的 prod 排程成功（擷取 12-20 共 58,411 筆，特徵表 `asof=2026-12-21`），沒有告警。
+- **GPU 已有配額，不用申請：** SageMaker `ml.g5.xlarge` 訓練隨需 1、Spot 1。EC2 的 G/VT 與 P 配額是 0，GPU 訓練要走 SageMaker training job。
+- **預算分 dev／prod（dev、prod 已 apply）：** 資源加 `env` 標籤，排程任務帶上任務定義的標籤，預算篩選由 `budget_tag_filter` 開關，預設關閉。本帳號是組織成員帳號，成本分配標籤要管理帳號啟用；啟用前開篩選，預算會讀到 0 而永遠不告警。
+- apply 會動到 IAM 與多種資源，超出 CI 自動部署範圍，dev、prod 要本機手動 apply。dev 已套用（16 項 in-place 變更，之後 plan 無差異）；prod 同樣套用後，用一次性排程（跑完自動刪除）實測：排程角色成功啟動帶 `env=prod` 標籤的任務，exit code 0。
+
 ## 2026-12-20 總結：QA 缺口、資料來源、CD 與決定
 
 ### 決定
@@ -50,7 +57,7 @@
 4. 分群指標（新使用者、新 repo、冷門語言），gate 要用。
 5. 重訓上雲：每週 ECS 任務，從 S3 讀寫，gate 通過才開 PR 更新 `production.json`。
 6. 決定並部署 MLflow。
-7. 申請 GPU 配額（雙塔、LightGCN 需要，審核可能數天）。
+7. ~~申請 GPU 配額~~ 已有（SageMaker `ml.g5.xlarge`，見 12-21 紀錄）。
 8. API 與前端部署，建 GitHub OAuth App 並實測登入。
 9. 監控、漂移報告、runbook。
 10. 更新 spec：事件回饋與「使用者互動不納入」的不一致。
