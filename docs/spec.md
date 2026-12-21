@@ -10,7 +10,7 @@
 | 主題 | 本文 | 實際 |
 | --- | --- | --- |
 | 雲端 | GCP（附 Azure 對照） | AWS 雪梨 `ap-southeast-2`（帳號指定的唯一區域），Terraform 在 `infra/`；dev 與 prod 資料平台已部署（prod 每日排程啟用，dev 關閉），API、前端、重訓、監控尚未部署 |
-| 訓練資料與事件回饋 | 事件回饋為必做，曝光與點擊供下一輪訓練 | **訓練資料只來自 GitHub**（GH Archive 事件與 GraphQL 的 repo 中繼資料），本專案使用者互動不納入；`/feedback` 只寫日誌（2026-12-20 決定）。注意：服務沒有設定 logging，這個 INFO 日誌目前實際上不會輸出 |
+| 訓練資料與事件回饋 | 事件回饋為必做，曝光與點擊供下一輪訓練 | **訓練資料只來自 GitHub**（GH Archive 事件與 GraphQL 的 repo 中繼資料），本專案使用者互動不納入；`/feedback` 只寫日誌（2026-12-20 決定） |
 | 儲存與排程 | GCS、Cloud Run Jobs、Cloud Scheduler、BigQuery、Pub/Sub | S3、ECS Fargate、EventBridge Scheduler；沒有資料倉儲與事件佇列 |
 | 環境 | dev、prod 兩個專案 | 同一個 AWS 帳號，以 `ghrec-dev`、`ghrec-prod` 前綴區分（軟隔離） |
 | MLflow | Cloud Run + GCS | 訓練端的記錄程式已完成，伺服器未部署；現有模組是 App Runner + S3（選配，預設關閉），App Runner 已不收新客戶，部署方式待決定 |
@@ -22,7 +22,7 @@
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
 | 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 已實作，預設關閉（`--als N`） |
 | 重排 | 四條規則 | 只有 `owner_dedup`；看過的 repo 在召回時排除 |
-| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10 |
+| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10、新使用者與新 repo 分群相對 champion 退步不超過 2% |
 | 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**已實作於 `service/auth.py` 與 `web/`；GitHub OAuth 尚未用真的 OAuth App 驗證** |
 
 Nov 4, 2026 · @William
@@ -207,7 +207,7 @@ pipeline:
 | 重排 | 列表內多樣性、覆蓋率、新穎性 | 列表的整體體驗 |
 | 分群 | 新使用者、新 repo、冷門語言的 NDCG@10 | 是否犧牲了特定族群 |
 
-目前 `ghrec/eval.py` 有：端到端 NDCG@10、候選召回率（不固定 K）、熱門度與 ItemKNN 及其他召回的單獨 NDCG@10、配對差值的 bootstrap 區間、p99。Recall@20、重排指標與分群指標未實作。
+目前 `ghrec/eval.py` 有：端到端 NDCG@10、候選召回率（不固定 K）、熱門度與 ItemKNN 及其他召回的單獨 NDCG@10、配對差值的 bootstrap 區間、p99，以及分群 NDCG@10：新使用者（歷史最多 1 個 repo）、新 repo（30 天內首次出現）、冷門語言（前 5 名以外，只回報）。Recall@20 與重排指標未實作。
 
 ## 訓練與 MLOps
 
@@ -235,7 +235,7 @@ pipeline:
 
 | 類型 | 條件 |
 | --- | --- |
-| 硬性門檻 | 已實作：p99 ≤ 200 ms、端到端 NDCG@10 高於 ItemKNN。未實作：記憶體上限、新使用者與新 repo 分群退步不超過 2%、訓練成本預算 |
+| 硬性門檻 | 已實作：p99 ≤ 200 ms、端到端 NDCG@10 高於 ItemKNN。新使用者與新 repo 分群相對 champion 退步不超過 2%（任一方少於 30 人則略過）。未實作：記憶體上限、訓練成本預算 |
 | 主目標 | 端到端 NDCG@10 高於 champion（同一快照） |
 | 報告用 | 覆蓋率、多樣性、各階段指標、訓練 GPU 小時 |
 
@@ -278,11 +278,11 @@ pipeline:
 | `GET /auth/github/callback` | OAuth 回呼 | 驗證 `state`、換 token、取得本人與 star 清單、簽發 `gh:` JWT，302 回前端 |
 | `POST /auth/logout` | 登出 | 清除 cookie；前端接著呼叫 `/auth/session` 回到匿名 |
 | `DELETE /me` | 刪除我的資料 | 僅 GitHub 身分；見使用者識別段落 |
-| `POST /recommend` | 個人化推薦 | 需 JWT。輸入喜歡的 repo 清單（session 取自 token，本文不帶 `session_id`）；回傳 items、各項來源管道、`request_id`（`pipeline_version` 尚未回傳） |
-| `GET /similar/{owner}/{repo}` | 相似 repo（尚未實作） | 物品對物品，可快取；公開 |
-| `GET /trending?k=` | 趨勢 repo | 目前每次請求即時計算，不分語言；公開 |
+| `POST /recommend` | 個人化推薦 | 需 JWT。輸入喜歡的 repo 清單（session 取自 token，本文不帶 `session_id`）；回傳 items、各項來源管道、`request_id`、`pipeline_version`（模型檔的內容雜湊） |
+| `GET /similar/{owner}/{repo}` | 相似 repo | 物品對物品，可快取；公開 |
+| `GET /trending?k=&language=` | 趨勢 repo | 首次請求時計算並快取 1 小時；模型沒有語言資料時 `language` 回 503；公開 |
 | `POST /feedback` | 曝光、點擊 | 需 JWT。只寫日誌，不進訓練 |
-| `GET /health` | 健康檢查 | 回傳狀態與模型內的 repo 數 |
+| `GET /health` | 健康檢查 | 回傳狀態、repo 數、模型版本與產物時間 |
 
 **`/recommend` 請求流程與初始延遲預算**（壓測後調整）
 
@@ -317,7 +317,7 @@ pipeline:
 
 - Vite + React + TypeScript，單頁；不用路由，也不用狀態管理或請求函式庫，資料請求用原生 `fetch`
 - 畫面：輸入框加入喜歡的 repo（`owner/name`，可多個）→ 取得推薦；沒有輸入時顯示趨勢。每筆顯示 repo 名稱（連到 GitHub）、分數與來源管道
-- 部署（尚未部署）：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy
+- 部署（尚未部署）：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy。Terraform 在 `infra/modules/web`（尚未接進 dev／prod）
 - 登入：標題列一個「以 GitHub 登入」按鈕（整頁導向 `/api/auth/github/login`，不是 popup），登入後顯示頭像（`github.com/<login>.png`）、login 與「已納入你最近 N 筆 star」，旁邊有登出按鈕；匿名時兩種模式的推薦畫面完全相同
 - 不做：自建登入表單與密碼、使用者設定頁、SSR、多語系
 
@@ -461,7 +461,7 @@ MLflow 只負責實驗紀錄；線上健康、資料品質與模型衰退分別�
 **階段 2：模型與評估（第 3–4 週）**
 
 - [ ] 統一介面與設定檔組裝
-- [ ] 分階段評估與分群指標
+- [x] 分階段評估與分群指標
 - [x] 趨勢、ItemKNN、ALS（僅程式，本機訓練；ALS 預設關閉）
 - [ ] 雙塔與 LightGCN（鄰居抽樣），SageMaker training job 與 checkpoint
 - [x] 精排訓練資料生成與 LightGBM LambdaMART（僅程式，本機訓練）
@@ -473,7 +473,7 @@ MLflow 只負責實驗紀錄；線上健康、資料品質與模型衰退分別�
 - [x] FastAPI 三階段管線與產物載入（僅程式）
 - [x] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token（僅程式）
 - [x] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star（僅程式，只對模擬的 GitHub 測過）
-- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發（前端程式與測試已完成，未部署）
+- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發（前端程式與測試已完成，CloudFront module 已寫、未接上、未部署）
 - [x] IP 與 session 限流、Redis 快取（僅程式；Redis 未部署）
 - [x] `/feedback` 寫日誌，不進訓練（僅程式；取代原本的 Pub/Sub → BigQuery）
 - [ ] CD：依 production.json 建置部署、canary（目前只有資料任務的 plan、建映像、換映像部署）
