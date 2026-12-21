@@ -17,6 +17,12 @@ variable "monthly_budget_usd" {
   type = number
 }
 
+variable "budget_tag_filter" {
+  description = "Count only this env's cost (tag env=dev|prod). Turn on only after the payer account activates the env cost allocation tag, else the budget reads $0 and never alerts."
+  type        = bool
+  default     = false
+}
+
 variable "retention_days" {
   description = "Expire raw_events after N days (dev keeps 2 weeks). null = keep forever (prod)."
   type        = number

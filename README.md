@@ -56,8 +56,12 @@ MLflow (optional) takes two applies, because the service needs an image and secr
 AWS App Runner is closed to new customers since 2026-04-30: an account that never used it cannot create this service
 (the replacement AWS suggests is ECS Express Mode, not implemented here).
 
-GPU training quota: request it on day one in Service Quotas (SageMaker "ml.g5.xlarge for training job usage" or EC2
-"Running On-Demand G and VT instances"); approval can take days. Needed from the model stage onward.
+GPU training quota (checked 2026-12-21, `ap-southeast-2`): **available through SageMaker** ("ml.g5.xlarge for training
+job usage" = 1, spot = 1). EC2 G/VT and P quotas are 0, so GPU training must run as SageMaker training jobs.
+
+Per-env budgets: every dev/prod resource is tagged `env=dev|prod`. The budgets still count the **whole account** until the
+payer (management) account activates the `env` cost allocation tag; then set `budget_tag_filter = true` on the module in
+`infra/dev` and `infra/prod` and apply by hand.
 
 ## Known limits
 
