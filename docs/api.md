@@ -2,7 +2,7 @@
 
 > 前端（[`web/`](../web)）與後端（[`service/`](../service)）之間的契約。設計背景見 [spec.md](spec.md)「線上服務」；本文只寫**接口該長什麼樣**。
 > 契約變更時，同一個 PR 要同步改：本文、[`web/src/api.ts`](../web/src/api.ts)、[`web/dev/mockApi.ts`](../web/dev/mockApi.ts)、後端。
-> 標記：✅ 後端已實作（[`service/`](../service)，有測試）　⚠️ 已實作但有未驗證之處　❌ 尚未實作（更新日期 2026-12-18）
+> 標記：✅ 後端已實作（[`service/`](../service)，有測試）　⚠️ 已實作但有未驗證之處　❌ 尚未實作（更新日期 2026-12-21）
 
 ## 1. 通則
 
@@ -13,7 +13,7 @@
 | 驗證 | 無 `Authorization` header；token 放在 httpOnly cookie，前端 JavaScript 讀不到。前端呼叫一律帶 `credentials: "same-origin"` |
 | CORS | 不需要（同源）。後端不要加 CORS 中介層 |
 | 錯誤格式 | FastAPI 預設：`{"detail": "訊息"}`；422 的 `detail` 是欄位錯誤陣列 |
-| 時間 | 本接口沒有時間欄位 |
+| 時間 | 只有 `/health` 的 `artifact_time`（ISO 8601，UTC） |
 
 **前端對狀態碼的處理（後端請遵守語意，不要換碼）**
 
@@ -64,7 +64,7 @@ JWT claims：
 | `POST /recommend` | 需要 | 有喜歡清單或 GitHub star 時 | ✅ |
 | `GET /trending` | 公開 | 沒有清單也沒有 star 時 | ✅ |
 | `POST /feedback` | 需要 | 曝光、點擊 | ✅ |
-| `GET /similar/{owner}/{repo}` | 公開 | 尚未使用 | ❌ |
+| `GET /similar/{owner}/{repo}` | 公開 | 尚未使用 | ✅ |
 | `GET /health` | 公開 | 不使用 | ✅ |
 
 ## 4. 端點細節
@@ -152,7 +152,8 @@ JWT claims：
   "items": [
     { "repo": "vuejs/core", "score": 1.82, "sources": ["item_knn", "trending"] }
   ],
-  "request_id": "a1b2c3d4e5f6"
+  "request_id": "a1b2c3d4e5f6",
+  "pipeline_version": "3f9a0c1d2e4b"
 }
 ```
 
@@ -162,6 +163,7 @@ JWT claims：
 | `items[].score` | number | 精排分數；前端顯示到小數點後 2 位 |
 | `items[].sources` | string[] | 提供這個候選的召回管道名稱；前端原樣當標籤顯示 |
 | `request_id` | string | 本次請求識別，曝光與點擊回饋要帶回。目前為 12 位十六進位字串，前端視為不透明字串 |
+| `pipeline_version` | string | 目前模型檔內容的雜湊（12 位十六進位），與 `/health` 的 `version` 相同；前端不讀 |
 
 行為：
 
@@ -169,11 +171,16 @@ JWT claims：
 - **快取鍵必須包含合併後的完整歷史與 `k`，不能只看請求中的 `likes`**。後端已照此實作並有測試（兩個 star 不同的使用者、相同 `likes`，各自計算、不共用快取）
 - 限流：依 `sub` 與 IP，每分鐘超過 `RATE_LIMIT`（預設 60）回 429
 - 錯誤：401、422（格式或上限不符）、429
-- 預留：spec 規劃回傳 `pipeline_version`，前端目前不讀，加上不會造成破壞
+- 結果快取 10 分鐘，快取鍵含模型版本
 
-### `GET /trending?k=10`
+### `GET /trending?k=10&language=Python`
 
-- 查詢參數：`k`，1–50，預設 10；公開、可快取
+- 查詢參數：`k`，1–50，預設 10；`language` 選填（1–50 字元，GitHub 主要語言名稱，不分大小寫；`C++`、`C#` 要 URL 編碼）
+- 公開；結果在伺服器端快取 1 小時（首次請求時計算，不是排程預先計算）
+- 帶 `language` 時只在該語言的 repo 中取熱門；模型中沒有這個語言 → 200、`items` 為空
+- 模型沒有語言資料（舊的模型檔，或訓練時沒有 repo 中繼資料）→ 503 `{"detail": "language data not available"}`
+- 限流：依 IP，每分鐘超過 `RATE_LIMIT` 回 429（與 `/similar` 共用計數）
+- 錯誤：422、429、503
 - 回應 200：同 `/recommend` 的 `items`；**回傳 `request_id`**（後端已實作），否則趨勢結果的曝光與點擊無法回報，前端現在遇到沒有 `request_id` 的回應就不送回饋
 - 語意：不帶任何歷史的推薦（實質為熱門度）
 
@@ -199,11 +206,24 @@ JWT claims：
 
 ### `GET /similar/{owner}/{repo}`
 
-spec 規劃的相似 repo；前端尚未使用，格式待第一次使用時再補進本文。
+物品對物品的相似 repo（ItemKNN 共現餘弦相似度）；前端尚未使用。
+
+- 路徑參數：`owner`、`repo` 各為 `[A-Za-z0-9_.-]+`、最多 100 字元，大小寫需與模型一致
+- 查詢參數：`k`，1–50，預設 10
+- 回應 200：`{"items": [...], "request_id": "…"}`，`items` 欄位同 `/recommend`，`score` 是相似度（0–1，不是精排分數），`sources` 固定為 `["item_knn"]`；同一擁有者最多 2 筆；沒有共現鄰居時 `items` 為空
+- 公開；結果在伺服器端快取 1 天
+- 限流：同 `/trending`
+- 錯誤：404 `{"detail": "unknown repo"}`、422、429
 
 ### `GET /health`
 
-回應 200 `{"status": "ok", "repos": <int>}`。後端現況 ✅。給負載平衡器與冒煙測試使用，前端不呼叫。
+回應 200：
+
+```json
+{ "status": "ok", "repos": 12345, "version": "3f9a0c1d2e4b", "artifact_time": "2026-12-21T03:00:00+00:00" }
+```
+
+`version` 是模型檔內容的雜湊；`artifact_time` 是模型存檔時間（UTC），舊的模型檔沒有記錄時改用檔案修改時間。後端現況 ✅。給負載平衡器與冒煙測試使用，前端不呼叫。
 
 ## 5. 流程
 
