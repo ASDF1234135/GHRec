@@ -32,10 +32,12 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
     chal.fit(seg["retr"], seg["rank"])
     hist = pl.concat([seg["retr"], seg["rank"], seg["valid"]])
     chal.refit(hist)  # ranker learned on retr->rank; serve with everything before the test week
-    m = evaluate(chal, hist, seg["test"])
+    # segment labels only, not model features, so the latest fetched language is fine
+    lang = None if meta is None else dict(meta.sort("fetched_at").select("repo", "language").iter_rows())
+    m = evaluate(chal, hist, seg["test"], lang)
     champ_path, cm = artifacts / "champion.pkl", None
     if champ_path.exists():
-        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"])
+        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"], lang)
     ok, why = gate(m, cm)
     if ok:
         artifacts.mkdir(parents=True, exist_ok=True)

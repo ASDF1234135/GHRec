@@ -3,19 +3,26 @@
 > **這是一份活文件。** 可隨實作調整；改變決策時，先更新下面的「目前與本文的差異」，穩定後再併入內文。
 > 原文中的兩張圖（服務架構、八週路線圖）匯出時沒有帶出。
 
-## 目前與本文的差異（2026-12-18）
+## 目前與本文的差異（2026-12-21）
+
+內文已依本表更新過明顯過時的部分；「本文」欄指原始設計（2026-11-04）。
 
 | 主題 | 本文 | 實際 |
 | --- | --- | --- |
-| 雲端 | GCP（附 Azure 對照） | AWS 雪梨 `ap-southeast-2`（帳號指定的唯一區域），Terraform 在 `infra/`；dev 與 prod 資料平台已部署（每日排程關閉），API、重訓、監控尚未部署 |
-| 儲存與排程 | GCS、Cloud Run Jobs、Cloud Scheduler | S3、ECS Fargate、EventBridge Scheduler |
-| MLflow | Cloud Run + GCS | App Runner + S3（選配，預設關閉；App Runner 已不收新客戶） |
+| 雲端 | GCP（附 Azure 對照） | AWS 雪梨 `ap-southeast-2`（帳號指定的唯一區域），Terraform 在 `infra/`；dev 與 prod 資料平台已部署（prod 每日排程啟用，dev 關閉），API、前端、重訓、監控尚未部署 |
+| 訓練資料與事件回饋 | 事件回饋為必做，曝光與點擊供下一輪訓練 | **訓練資料只來自 GitHub**（GH Archive 事件與 GraphQL 的 repo 中繼資料），本專案使用者互動不納入；`/feedback` 只寫日誌（2026-12-20 決定） |
+| 儲存與排程 | GCS、Cloud Run Jobs、Cloud Scheduler、BigQuery、Pub/Sub | S3、ECS Fargate、EventBridge Scheduler；沒有資料倉儲與事件佇列 |
+| 環境 | dev、prod 兩個專案 | 同一個 AWS 帳號，以 `ghrec-dev`、`ghrec-prod` 前綴區分（軟隔離） |
+| MLflow | Cloud Run + GCS | 訓練端的記錄程式已完成，伺服器未部署；現有模組是 App Runner + S3（選配，預設關閉），App Runner 已不收新客戶，部署方式待決定 |
 | 密鑰與告警 | Secret Manager、Cloud Monitoring | Secrets Manager、SNS 與預算通知 |
+| GPU | 第一天申請 Vertex AI 配額 | 已有配額（2026-12-21 確認）：SageMaker `ml.g5.xlarge` 訓練隨需與 Spot 各 1；EC2 G/VT、P 為 0 |
+| 重訓 | 雲端每週自動重訓與晉升 | 訓練與 gate 在本機執行；目標是在雲端 prod 執行，未開始。`deploy/production.json` 仍是 12-15 的舊紀錄 |
+| CI/CD | `production.json` 觸發建置與 canary | PR 上 `terraform plan`、merge 後建映像、換映像標籤自動部署（dev 直接、prod 要核准）；結構性變更手動 `terraform apply`。沒有 canary |
 | Repo 結構 | `pipelines/`、`training/`、`configs/` | 扁平的 `ghrec/` 套件 |
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
-| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者 |
-| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99 與 NDCG |
-| GPU | 第一天申請 Vertex AI 配額 | 已有配額（2026-12-21 確認）：SageMaker `ml.g5.xlarge` 訓練隨需與 Spot 各 1；EC2 G/VT、P 為 0 |
+| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 已實作，預設關閉（`--als N`） |
+| 重排 | 四條規則 | 只有 `owner_dedup`；看過的 repo 在召回時排除 |
+| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10、新使用者與新 repo 分群相對 champion 退步不超過 2% |
 | 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**已實作於 `service/auth.py` 與 `web/`；GitHub OAuth 尚未用真的 OAuth App 驗證** |
 
 Nov 4, 2026 · @William
@@ -24,7 +31,7 @@ Nov 4, 2026 · @William
 
 八週內建立一個以 GH Archive 為資料源、每日更新的 GitHub repo 推薦服務，涵蓋多路召回、精排、重排三階段模型，並以自動重訓、統一評估與部署流程維持在 production 狀態。
 
-**問題定義**：為 GitHub 使用者推薦他可能會 star 的 repo。互動訊號來自 GH Archive 的公開事件（star、fork、對他人 repo 的 issue 與 PR），repo 內容特徵由 GitHub API 補齊。
+**問題定義**：為 GitHub 使用者推薦他可能會 star 的 repo。互動訊號來自 GH Archive 的公開事件（star、fork、對他人 repo 的 issue、PR、留言與 review），repo 內容特徵由 GitHub API 補齊。訓練資料只來自 GitHub，本服務使用者的曝光與點擊不納入訓練。
 
 **成功標準**
 
@@ -32,13 +39,13 @@ Nov 4, 2026 · @William
 - 三階段推薦管線在滾動時間窗上，端到端 NDCG@10 明顯優於熱門度與 ItemKNN
 - 每週自動重訓，challenger 只有在同一快照上勝過 champion 且通過成本門檻才會上線
 - API 在目標流量下達成延遲 SLO，並有壓測前後的優化數據
-- 使用者輸入喜歡的 repo 即可取得推薦，曝光與點擊以匿名 session 記錄並可分析
+- 使用者輸入喜歡的 repo 即可取得推薦，曝光與點擊寫入日誌（`sub` 加鹽雜湊）並可分析，不回流訓練
 
 **範圍**
 
 | 類別 | 項目 |
 | --- | --- |
-| 必做 | 每日擷取與補齊、快照與特徵、多路召回、LightGBM 精排、規則式重排、分階段評估、MLflow 共用伺服器、champion/challenger 重訓、FastAPI 服務、JWT 驗證（匿名與 GitHub 登入兩種身分）、簡易 React 前端、Redis 快取與 session 狀態、事件回饋、監控與告警、壓測與優化、Terraform |
+| 必做 | 每日擷取與補齊、快照與特徵、多路召回、LightGBM 精排、規則式重排、分階段評估、MLflow 共用伺服器、champion/challenger 重訓、FastAPI 服務、JWT 驗證（匿名與 GitHub 登入兩種身分）、簡易 React 前端、Redis 快取與 session 狀態、回饋日誌（`/feedback`，只記錄）、監控與告警、壓測與優化、Terraform |
 | 選做 | 深度精排模型（DCN-V2、DIN）、interleaving 線上實驗、Dagster 資產式編排 |
 | 不做（列為獨立專案） | LLM agent 使用者模擬器、對話式推薦 agent、Kubernetes |
 
@@ -48,31 +55,31 @@ Nov 4, 2026 · @William
 
 | 決策 | 選擇 | 理由 | 替代方案 |
 | --- | --- | --- | --- |
-| 資料處理 | DuckDB / Polars 處理 GH Archive 小時檔 | 免費、可在本機與 CI 測試、沒有掃描費用的風險 | BigQuery 公開資料集（用於探索與大型回補） |
-| 資料倉儲 | BigQuery 只存事件回饋與監控指標 | Pub/Sub 寫入方便，dashboard 直接查詢 | 全部放 GCS parquet |
+| 資料處理 | DuckDB / Polars 處理 GH Archive 小時檔 | 免費、可在本機與 CI 測試、沒有掃描費用的風險 | Athena、倉儲服務 |
+| 資料儲存 | S3 上的 parquet；回饋只寫日誌，不設資料倉儲 | 回饋不進訓練，沒有需要倉儲的查詢量 | 資料倉儲 + 事件佇列 |
 | 初始資料範圍 | 最近 3 個月，滾動更新 | 過濾後單機可處理，之後再擴大 | 6 個月以上 |
-| 編排 | Cloud Workflows + Cloud Run Jobs + Cloud Scheduler | 純 GCP、無伺服器、設定最少 | Dagster（資產式，學習價值高但架設成本高） |
-| GPU 訓練 | Vertex AI Custom Job，Spot GPU，定期 checkpoint | 只在訓練時計費，可由編排工具自動觸發 | 手動開關 GCE VM |
-| 實驗追蹤 | MLflow 共用伺服器：Cloud Run + 免費 Postgres + GCS | 雲端訓練、CI、本機都能寫入同一處 | Vertex AI Experiments、W&B |
-| 模型註冊 | GCS 版本化產物 + git 內的 `deploy/production.json` | 每次上線都有 git 紀錄，回滾 = revert PR | MLflow Model Registry |
+| 編排 | EventBridge Scheduler + ECS Fargate，單一任務內串接各步驟（每週重訓規劃沿用，未實作） | 無伺服器、設定最少 | Step Functions、Dagster（資產式，學習價值高但架設成本高） |
+| GPU 訓練（未實作） | SageMaker training job，Spot，定期 checkpoint | 只在訓練時計費；EC2 GPU 配額為 0 | EC2 GPU（需另申請配額） |
+| 實驗追蹤 | MLflow 共用伺服器 + 免費 Postgres + S3（執行服務待決定，App Runner 不可用） | 雲端訓練、CI、本機都能寫入同一處 | SageMaker 實驗追蹤、W&B |
+| 模型註冊 | 版本化產物（目前在本機 `artifacts/`，雲端規劃放 S3）+ git 內的 `deploy/production.json` | 每次上線都有 git 紀錄，回滾 = revert PR | MLflow Model Registry |
 | 服務架構 | 模組化單體 FastAPI，三階段在同一程序內 | 先求簡單，壓測證明瓶頸後再拆 | 微服務 |
-| 向量檢索 | FAISS HNSW，索引打包進 image | 百萬級 repo 需要近似搜尋，免外部服務 | Qdrant、Vertex AI Vector Search |
-| 即時狀態 | Redis：匿名 session 近期互動、結果快取、限流計數 | 不需登入，當次瀏覽就能影響下一次推薦 | 每次直接呼叫 GitHub API |
+| 向量檢索（尚未需要） | FAISS HNSW，索引打包進 image；目前召回直接在記憶體中計算 | 百萬級 repo 需要近似搜尋，免外部服務 | Qdrant、OpenSearch |
+| 即時狀態 | Redis：結果快取、限流計數、登入者 star 清單；匿名 session 近期互動未實作 | 不需登入即可限流與快取 | 每次直接呼叫 GitHub API |
 | 前端 | Vite + React + TypeScript 單頁，靜態檔放物件儲存 + CDN | 只有一個畫面，不需要 SSR 與路由；靜態託管不跑時不收費；CDN 同源轉發 `/api/*`，不必設 CORS | Next.js |
 | 驗證 | 伺服器簽發的 JWT（HS256），放 httpOnly cookie；身分為匿名或 GitHub OAuth 登入，兩者同一種 token | 無狀態、不需帳號資料庫；GitHub 只負責證明身分，不自建密碼；session ID 由伺服器決定，客戶端無法偽造，也不能靠換 ID 繞過限流或污染回饋；cookie 讓 XSS 讀不到 token | 前端存 localStorage 的 Bearer token、Auth0 / Cognito、伺服端 session |
-| 基礎設施 | Terraform，dev 與 prod 兩個環境 | 可重建、可審查、避免手動設定漂移 | 手動 gcloud 指令 |
+| 基礎設施 | Terraform，dev 與 prod 兩個環境 | 可重建、可審查、避免手動設定漂移 | 手動主控台或 CLI |
 
 ## 服務架構
 
-系統分四層：資料層每日產出快照，MLOps 層每週重訓並經 eval gate 晉升，線上服務在 Cloud Run 執行三階段推薦，回饋與監控層收集事件與指標。
+系統分四層：資料層每日擷取事件並更新特徵，MLOps 層每週重訓並經 eval gate 晉升，線上服務執行三階段推薦，回饋與監控層記錄事件與指標。目前只有資料層部署在 AWS；重訓在本機，線上服務只有程式。
 
 &#91;embedded content: 服務架構 · 資料、訓練與 MLOps、線上服務、回饋與監控四層\]
 
-BigQuery 中的曝光與點擊事件，同時供 A/B 分析與下一輪訓練使用，形成回饋迴圈。
+曝光與點擊事件只寫日誌，供之後的 A/B 分析；不進訓練，沒有回饋迴圈。上圖為原始 GCP 設計。
 
 ## 資料層
 
-資料層每日產出一份不可變的原始事件分區，並在每次訓練時建立帶版本號的快照；所有特徵都必須符合時間點正確性。
+資料層每日產出一份原始事件分區，並在每次訓練時建立帶版本號的快照；所有特徵都必須符合時間點正確性。
 
 **互動訊號**
 
@@ -80,36 +87,40 @@ BigQuery 中的曝光與點擊事件，同時供 A/B 分析與下一輪訓練使
 | --- | --- | --- |
 | WatchEvent | star | 1 |
 | ForkEvent | fork | 2 |
-| IssuesEvent、PullRequestEvent（他人的 repo） | 深度參與 | 3 |
-| PushEvent | 多半是自己的 repo | 不當互動，只用於使用者特徵 |
+| IssueCommentEvent（新增留言） | 輕度參與 | 2 |
+| IssuesEvent、PullRequestEvent（opened，他人的 repo） | 深度參與 | 3 |
+| PullRequestReviewEvent、PullRequestReviewCommentEvent | 深度參與 | 3 |
+| PushEvent | 多半是自己的 repo | 不擷取 |
 
 **每日擷取 job（日期 D）**
 
 1. 下載 D 的 24 個小時檔，只保留上表事件與必要欄位
-2. 寫入 `gs://<bucket>/raw_events/date=D/events.parquet`，同日重跑直接覆寫（冪等）
-3. 品質檢查：24 個檔齊全、事件數在過去 7 天平均的合理範圍、欄位缺失率；不通過則 job 失敗並告警
+2. 寫入 `raw_events/date=D/events.parquet`（S3），同日重跑直接覆寫（冪等）
+3. 品質檢查：24 個檔齊全、事件數在前 7 天平均的 0.5–2 倍、欄位缺失率 ≤ 1%；不通過則 job 失敗並告警，只寫 manifest（含筆數與 `failed`），讓基準能跟著緩降
 4. 寫入 manifest：處理時間、筆數、檢查結果
 5. 同一 job 接受日期範圍參數，用於回補
 
 **Repo 中繼資料補齊**
 
 - 以 GitHub GraphQL API 抓語言、topics、描述、建立時間、README 開頭
-- 只抓時間窗內被 star 超過門檻的活躍 repo，快取 7 天後才重抓
+- 只抓事件數超過門檻的活躍 repo（每日最多 5,000 個），7 天內抓過的不重抓；每次抓取追加保存，供時間點查詢
 - 遇到 API 速率限制時暫停，下次執行接續
 
 **前處理**
 
-- 去重：同一 (使用者, repo, 事件) 只保留第一次
-- 移除機器人帳號（名稱以 `[bot]` 結尾、單日互動數異常）與自己對自己 repo 的互動
-- 訓練時間窗內做 k-core 過濾（使用者 ≥ 5、repo ≥ 10 個互動）
+- 去重：同一 (使用者, repo, 事件) 只保留第一次，再合併成每個 (使用者, repo) 一筆，取最大權重
+- 移除機器人帳號（名稱以 `[bot]` 結尾；單日互動數異常的偵測未實作）與自己對自己 repo 的互動
+- 只用測試段之前的資料做 k-core 過濾（預設使用者 ≥ 5、repo ≥ 10；目前 prod 資料量下會清空，改用 2/3）
 
 **特徵表**
 
 | 特徵表 | 內容 | 更新頻率 |
 | --- | --- | --- |
-| Repo 特徵 | 語言、topics、年齡、過去 1/7/30 天新增 star、README 句向量 | 每日 |
-| 使用者特徵 | 活躍度、語言分佈、常互動 topics | 每日 |
-| 交叉特徵 | 語言吻合、同擁有者互動數、topic 重疊、共同 star 數 | 精排時即時計算 |
+| Repo 特徵表 | 過去 1/7/30 天新增 star、30 天事件數與使用者數 | 每日 |
+| 使用者特徵表 | 7/30 天事件數、30 天 repo 數與 star 數 | 每日 |
+| 精排特徵 | 各召回的分數與名次、人氣、語言吻合、topic 重疊、repo 年齡 | 訓練與請求時即時計算 |
+
+目前精排不讀上面兩張每日特徵表；README 句向量未實作。
 
 **快照（基準日 T）**
 
@@ -120,11 +131,11 @@ BigQuery 中的曝光與點擊事件，同時供 A/B 分析與下一輪訓練使
 | 驗證 | T−14d 至 T−7d | 調參、early stopping |
 | 測試 | T−7d 至 T | 最終評估與 eval gate |
 
-快照版本 = 基準日 + 資料 hash，存在 `snapshots/<version>/`。所有特徵只能使用區段起點之前的資料，例如累積 star 數不可包含測試期間的 star。
+快照版本 = 基準日 + 資料 hash，存在本機 `snapshots/<version>/`。上表為預設值，可用 `--spans` 調整。所有特徵只能使用區段起點之前的資料，例如累積 star 數不可包含測試期間的 star。
 
 ## 模型層
 
-三個階段各有統一介面，一條推薦管線就是一份設定檔；換模型只改設定、不改程式。
+目標是三個階段各有統一介面，一條推薦管線就是一份設定檔；換模型只改設定、不改程式。下面的介面與 YAML 尚未實作，目前 `ghrec/pipeline.py` 只以 `quotas` 決定召回管道與名額。
 
 **介面**
 
@@ -161,17 +172,18 @@ pipeline:
 
 | 模型 | 角色 | 訓練資源 |
 | --- | --- | --- |
-| 趨勢 | 新使用者、時效性（7 天 star 增速） | CPU |
+| 趨勢 | 新使用者、時效性（近 7 天加權互動量） | CPU |
+| 同擁有者 | 歷史中 repo 擁有者的其他 repo | CPU |
 | ItemKNN（共同 star） | 強 baseline | CPU |
-| ALS | 經典協同過濾 | CPU |
-| LightGCN | 圖協同過濾，百萬規模採鄰居抽樣 | GPU |
-| 雙塔 | 冷啟動主力：語言、topics、README 向量；in-batch negatives + logQ 修正 | GPU |
+| ALS（預設關閉） | 經典協同過濾 | CPU |
+| LightGCN（未實作） | 圖協同過濾，百萬規模採鄰居抽樣 | GPU |
+| 雙塔（未實作） | 冷啟動主力：語言、topics、README 向量；in-batch negatives + logQ 修正 | GPU |
 
 **精排**
 
 - 主力：LightGBM LambdaMART；選做：DCN-V2、DIN（GPU）
 - 特徵：各召回管道的分數與名次、repo 特徵、使用者特徵、交叉特徵
-- 標籤：精排訓練區段內，候選是否被 star 或 fork（加權）
+- 標籤：精排訓練區段內，候選是否有任一互動（0/1）
 - 召回與精排使用不同時間區段，避免召回分數在訓練資料上過度自信
 
 **重排規則**
@@ -183,6 +195,8 @@ pipeline:
 | `mmr_diversity` | 以語言與 topic 向量兼顧分數與多樣性 |
 | `exploration` | 保留 1–2 個位置給新 repo 或長尾 repo |
 
+目前只有 `owner_dedup`；`filter_seen` 中排除歷史 repo 的部分在召回時完成，`mmr_diversity`、`exploration` 未實作。
+
 **分階段評估**
 
 | 階段 | 指標 | 回答的問題 |
@@ -193,25 +207,27 @@ pipeline:
 | 重排 | 列表內多樣性、覆蓋率、新穎性 | 列表的整體體驗 |
 | 分群 | 新使用者、新 repo、冷門語言的 NDCG@10 | 是否犧牲了特定族群 |
 
+目前 `ghrec/eval.py` 有：端到端 NDCG@10、候選召回率（不固定 K）、熱門度與 ItemKNN 及其他召回的單獨 NDCG@10、配對差值的 bootstrap 區間、p99，以及分群 NDCG@10：新使用者（歷史最多 1 個 repo）、新 repo（30 天內首次出現）、冷門語言（前 5 名以外，只回報）。Recall@20 與重排指標未實作。
+
 ## 訓練與 MLOps
 
-每週自動重訓：在同一份新快照上重新評估 champion 並訓練 challenger，只有通過硬性門檻且主目標勝出的版本會晉升上線。
+（規劃中，尚未上雲；目前在本機執行 `python -m ghrec.train`。）每週自動重訓：在同一份新快照上重新評估 champion 並訓練 challenger，只有通過硬性門檻且主目標勝出的版本會晉升上線。
 
 **排程工作**
 
 | 工作 | 頻率 | 執行環境 | 產出 |
 | --- | --- | --- | --- |
-| 擷取與品質檢查 | 每日 | Cloud Run Job | 原始事件分區、manifest |
-| Repo 補齊 | 每日 | Cloud Run Job | repo 中繼資料快取 |
-| 特徵更新 | 每日 | Cloud Run Job | 特徵表、趨勢清單 |
-| 重訓與晉升 | 每週 | Workflows → Cloud Run Job（CPU）+ Vertex AI（GPU） | 新快照、challenger、gate 報告 |
-| 監控指標 | 每日 | Cloud Run Job | BigQuery 監控表、漂移報告 |
+| 擷取與品質檢查 | 每日 | ECS Fargate（已部署） | 原始事件分區、manifest |
+| Repo 補齊 | 每日 | 同一任務（已部署） | repo 中繼資料歷史 |
+| 特徵更新 | 每日 | 同一任務（已部署） | 特徵表 |
+| 重訓與晉升 | 每週 | ECS 任務 + SageMaker（GPU）（未實作） | 新快照、challenger、gate 報告 |
+| 監控指標 | 每日 | 未實作 | 監控指標、漂移報告 |
 
 **每週重訓流程**
 
 1. 以今天為基準日建立新快照
 2. 在新快照上重新評估目前的 champion，同時量測它的衰退程度
-3. 訓練 challenger：CPU 模型在 Cloud Run Job，GPU 模型送 Vertex AI Custom Job（Spot GPU，每個 epoch 存 checkpoint 到 GCS）
+3. 訓練 challenger：CPU 模型在 ECS 任務，GPU 模型送 SageMaker training job（Spot，每個 epoch 存 checkpoint 到 S3）
 4. Eval gate 在同一快照上比較 challenger 與 champion
 5. 通過 → 上傳產物、自動開 PR 更新 `production.json`；不通過 → 保留 champion，紀錄原因
 
@@ -219,38 +235,39 @@ pipeline:
 
 | 類型 | 條件 |
 | --- | --- |
-| 硬性門檻 | p99 延遲不超過服務預算；記憶體不超過容器上限；新使用者與新 repo 分群退步不超過 2%；單次訓練成本不超過預算 |
-| 主目標 | 端到端 NDCG@10 高於 champion |
+| 硬性門檻 | 已實作：p99 ≤ 200 ms、端到端 NDCG@10 高於 ItemKNN。新使用者與新 repo 分群相對 champion 退步不超過 2%（任一方少於 30 人則略過）。未實作：記憶體上限、訓練成本預算 |
+| 主目標 | 端到端 NDCG@10 高於 champion（同一快照） |
 | 報告用 | 覆蓋率、多樣性、各階段指標、訓練 GPU 小時 |
 
 **MLflow 共用伺服器**
 
-- Cloud Run 上的 MLflow tracking server，backend 為免費 Postgres（Neon 或 Supabase），產物存 GCS
-- 以 Cloud Run IAM 限制存取；Vertex AI 訓練工作、CI、本機都寫入同一處
+- 設定 `MLFLOW_TRACKING_URI` 時訓練會記錄到 MLflow（已完成）；共用伺服器未部署
+- backend 為免費 Postgres（Neon 或 Supabase），產物存 S3；`infra/modules/mlflow` 是 App Runner 版本，但本帳號無法使用，替代方式待決定
 - 排行榜只比較同一快照上的結果
 
 **模型註冊：`deploy/production.json`**
 
+目前格式（晉升時由 `ghrec/train.py` 寫出）：
+
 ```json
 {
-  "pipeline_version": "2026-11-08-a",
-  "snapshot": "2026-11-08",
-  "retrievers": {"lightgcn": "gs://.../lightgcn/v12/", "two_tower": "gs://.../two_tower/v7/"},
-  "ranker": "gs://.../lgbm/v9/",
-  "reranker_config": "configs/rerank/default.yaml",
-  "mlflow_run_id": "...",
-  "metrics": {"e2e_ndcg@10": null, "recall@500": null, "p99_ms": null}
+  "snapshot": "2026-12-15",
+  "model": "artifacts/.../champion.pkl",
+  "metrics": {"e2e_ndcg@10": 0.0, "item_knn_ndcg@10": 0.0, "candidate_recall": 0.0, "p99_ms": 0.0}
 }
 ```
 
 **CI/CD（GitHub Actions）**
 
-- CI（每次 push、PR）：ruff、pytest、以小型假資料冒煙跑完整管線（擷取 → 快照 → 訓練 → 評估 → gate）、建置 image
-- CD（`production.json` 或服務程式碼變更）：Workload Identity Federation 登入、下載產物、建置並推送 image、以 Cloud Run 流量分配先導 5% 做 canary、冒煙測試通過後切 100%
+- CI（`ci.yml`，每次 push、PR）：pytest、以假資料冒煙跑訓練 → 評估 → gate、`terraform fmt` 與 `validate`。ruff 與映像建置未納入
+- Plan 與建映像（`cd.yml`）：PR 動到 `infra/` 時對 dev、prod、ci 做唯讀 plan；`main` 上程式變更時建映像推到兩個 ECR（此 job 尚未實際觸發過）
+- 部署（`deploy.yml`）：改 `infra/{dev,prod}/image.auto.tfvars` 的 PR merge 後，先 dev 再 prod（prod 要核准）；只允許任務定義與排程的變更。dev 已實測，prod 核准流程尚未走過
+- 登入用 GitHub OIDC 角色，不存金鑰
+- 未實作：依 `production.json` 下載產物建置 API 映像、canary、冒煙測試
 
 ## 線上服務
 
-單一 FastAPI 服務在同一程序內跑完召回、精排、重排；離線能預算的全部預算好，線上只做查表、向量搜尋、特徵組裝與 LightGBM 預測。
+（`service/` 已有程式與測試，尚未部署。）單一 FastAPI 服務在同一程序內跑完召回、精排、重排；離線能預算的全部預算好，線上只做查表、向量搜尋、特徵組裝與 LightGBM 預測。
 
 **API**（欄位、狀態碼、流程等接口細節見 [api.md](api.md)）
 
@@ -261,21 +278,21 @@ pipeline:
 | `GET /auth/github/callback` | OAuth 回呼 | 驗證 `state`、換 token、取得本人與 star 清單、簽發 `gh:` JWT，302 回前端 |
 | `POST /auth/logout` | 登出 | 清除 cookie；前端接著呼叫 `/auth/session` 回到匿名 |
 | `DELETE /me` | 刪除我的資料 | 僅 GitHub 身分；見使用者識別段落 |
-| `POST /recommend` | 個人化推薦 | 需 JWT。輸入喜歡的 repo 清單（session 取自 token，本文不帶 `session_id`）；回傳 items、各項來源管道、`pipeline_version`、`request_id` |
+| `POST /recommend` | 個人化推薦 | 需 JWT。輸入喜歡的 repo 清單（session 取自 token，本文不帶 `session_id`）；回傳 items、各項來源管道、`request_id`、`pipeline_version`（模型檔的內容雜湊） |
 | `GET /similar/{owner}/{repo}` | 相似 repo | 物品對物品，可快取；公開 |
-| `GET /trending?language=` | 趨勢 repo | 每小時預先計算；公開 |
-| `POST /feedback` | 曝光、點擊 | 需 JWT。寫入 Pub/Sub，非同步 |
-| `GET /health` | 健康檢查 | 回傳版本與產物時間 |
+| `GET /trending?k=&language=` | 趨勢 repo | 首次請求時計算並快取 1 小時；模型沒有語言資料時 `language` 回 503；公開 |
+| `POST /feedback` | 曝光、點擊 | 需 JWT。只寫日誌，不進訓練 |
+| `GET /health` | 健康檢查 | 回傳狀態、repo 數、模型版本與產物時間 |
 
 **`/recommend` 請求流程與初始延遲預算**（壓測後調整）
 
-1. 取得使用者狀態：請求中的喜歡 repo 與 Redis 中該 session 的近期互動（約 5 ms）
-2. 多路召回平行執行，合併去重（約 20 ms）
+1. 取得使用者歷史：請求中的喜歡 repo 加上登入者的 star（約 5 ms；匿名 session 近期互動未實作）
+2. 多路召回合併去重（約 20 ms；目前依序執行）
 3. 特徵組裝（NumPy 向量化）+ LightGBM 批次預測約 500 個候選（約 30 ms）
 4. 重排規則（約 5 ms）
-5. 回傳結果，曝光事件非同步送 Pub/Sub
+5. 回傳結果；曝光由前端另呼叫 `/feedback`
 
-目標：p99 低於 200 ms。
+目標：p99 低於 200 ms（目前只量過離線管線的 p99，未壓測服務）。
 
 **使用者識別、驗證與限流**
 
@@ -292,7 +309,7 @@ pipeline:
   - 推薦：star 清單存 Redis（`stars:gh:<id>`，TTL 7 天與 session 同長，每次登入刷新）。`/recommend` 將它與請求中手動輸入的 likes 合併去重、取前 100 筆當作歷史，之後與匿名完全相同。只為本人推薦，不接受他人帳號名稱
   - 與匿名的銜接：喜歡清單存在瀏覽器 `localStorage`，登入後仍保留並與 star 合併；匿名時期的 Redis 近期互動不搬移，A/B 組別會隨 `sub` 改變（可接受）
   - 登出：清除 cookie，回到匿名
-  - 刪除資料：`DELETE /me` 刪除 Redis 中的 star 與 session 資料並登出。回饋事件表只存 `sub` 的加鹽雜湊、不存 login。shortcut：事件表中的對應列由每週批次 job 刪除，不即時；需要即時刪除時再改
+  - 刪除資料：`DELETE /me` 刪除 Redis 中的 star、撤銷先前簽發的 token 並登出。回饋日誌只含 `sub` 的加鹽雜湊、不含 login，目前不逐筆刪除
   - 限流：`/auth/github/*` 與 `/auth/session` 同樣依 IP 計數
   - 密鑰：OAuth client id 與 secret 放密鑰服務；dev 與 prod 各一個 OAuth App（callback URL 不同）
 
@@ -300,7 +317,7 @@ pipeline:
 
 - Vite + React + TypeScript，單頁；不用路由，也不用狀態管理或請求函式庫，資料請求用原生 `fetch`
 - 畫面：輸入框加入喜歡的 repo（`owner/name`，可多個）→ 取得推薦；沒有輸入時顯示趨勢。每筆顯示 repo 名稱（連到 GitHub）、分數與來源管道
-- 部署：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy
+- 部署（尚未部署）：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy。Terraform 在 `infra/modules/web`（尚未接進 dev／prod）
 - 登入：標題列一個「以 GitHub 登入」按鈕（整頁導向 `/api/auth/github/login`，不是 popup），登入後顯示頭像（`github.com/<login>.png`）、login 與「已納入你最近 N 筆 star」，旁邊有登出按鈕；匿名時兩種模式的推薦畫面完全相同
 - 不做：自建登入表單與密碼、使用者設定頁、SSR、多語系
 
@@ -341,95 +358,84 @@ pipeline:
 
 | 對象 | TTL | 位置 |
 | --- | --- | --- |
-| 個人推薦結果 | 10 分鐘 | Redis |
-| 趨勢清單 | 1 小時 | 記憶體 |
-| 相似 repo | 1 天 | Redis |
+| 個人推薦結果 | 10 分鐘 | Redis（未設 `REDIS_URL` 時退回行程內記憶體） |
+| 趨勢清單（每種語言一份） | 1 小時 | 同上 |
+| 相似 repo | 1 天 | 同上 |
 
-**產物載入**：CD 依 `production.json` 下載 FAISS 索引、嵌入、LightGBM 模型與 id map 並打包進 image；image 即版本，回滾 = 切回舊 revision。Redis 先用小型 VM 自架或按用量計費的託管服務，避免 Memorystore 的固定費用。
+**產物載入**：服務啟動時讀 `MODEL_PATH` 的 pickle；`Dockerfile` 把 `artifacts/` 打包進 image，image 即版本。CI 建出的映像沒有 champion，只能跑資料任務。Redis 與承載 API 的 AWS 服務尚未部署。
 
 ## 監控、壓測與線上實驗
 
-MLflow 只負責實驗紀錄；線上健康、資料品質與模型衰退分別由 Cloud Monitoring、BigQuery + Looker Studio 與排程 job 負責，並各自有告警。
+MLflow 只負責實驗紀錄；線上健康、資料品質與模型衰退分別由 CloudWatch 與排程 job 負責，並各自有告警。目前只有「每日任務失敗或無法啟動」的 SNS 告警與月預算通知（監看整個帳號）已部署，下表其餘未實作。
 
 **監控**
 
 | 對象 | 指標 | 工具 | 告警條件 |
 | --- | --- | --- | --- |
-| 服務 | p50/p99 延遲、錯誤率、請求量、實例數 | Cloud Monitoring（含日誌指標） | p99 或錯誤率超過 SLO |
-| 資料 | 每日事件量、新 repo 比例、語言分佈 | 監控 job → BigQuery → Looker Studio | 偏離 7 天平均過多、擷取失敗 |
-| 漂移 | 特徵分佈變化 | Evidently 報告存 GCS | 每週檢視 |
-| 模型 | champion 在滾動時間窗的 NDCG@10 | 監控 job → BigQuery | 較上線時下降超過門檻 → 提前重訓 |
+| 服務 | p50/p99 延遲、錯誤率、請求量、實例數 | CloudWatch（含日誌指標） | p99 或錯誤率超過 SLO |
+| 資料 | 每日事件量、新 repo 比例、語言分佈 | 監控 job → CloudWatch / S3 | 偏離 7 天平均過多、擷取失敗 |
+| 漂移 | 特徵分佈變化 | Evidently 報告存 S3 | 每週檢視 |
+| 模型 | champion 在滾動時間窗的 NDCG@10 | 監控 job | 較上線時下降超過門檻 → 提前重訓 |
 | 產物 | 模型距上次訓練天數 | 監控 job | 超過 14 天 |
-| 線上行為 | 各召回管道的曝光與點擊比例 | BigQuery 事件表 | 每週檢視 |
+| 線上行為 | 各召回管道的曝光與點擊比例 | 回饋日誌 | 每週檢視 |
 
 **壓測與優化**
 
 - SLO：目標流量下 p99 < 200 ms、錯誤率 < 0.1%（目標流量在第一次基準測試後訂定）
 - 流量組合：已知使用者、僅有即時歷史的新使用者、趨勢與相似 repo 三類請求，各自的比例寫在腳本設定
 - 測試類型：基準、負載、壓力、突波、長時間（記憶體洩漏）
-- 工具：k6 或 Locust，在同一雲端區域執行；壓測前設定 Cloud Run 最大實例數
+- 工具：k6 或 Locust，在同一雲端區域執行；壓測前設定服務最大實例數
 - 找瓶頸：各階段計時、OpenTelemetry 追蹤、py-spy
-- 優化手段依序嘗試，一次一項並重新量測：召回並行、非同步 I/O、特徵組裝向量化、HNSW `efSearch`、結果快取、orjson、Cloud Run 併發與資源設定
+- 優化手段依序嘗試，一次一項並重新量測：召回並行、非同步 I/O、特徵組裝向量化、HNSW `efSearch`、結果快取、orjson、服務併發與資源設定
 - 每次優化的 p50、p99、最大 RPS 記錄成表格，放進 README
 
 **線上實驗**
 
 - 分組：使用者 ID 雜湊決定組別，同一人永遠在同一組；組別寫入每筆曝光事件
-- 分析：BigQuery 計算各組點擊率與信賴區間，並附檢定力分析，說明目前流量能偵測的最小差異
+- 分析：從回饋日誌計算各組點擊率與信賴區間，並附檢定力分析，說明目前流量能偵測的最小差異（分組未實作，日誌目前沒有組別與召回來源）
 - Interleaving（選做）：兩個管線的結果交錯成一份列表，依點擊歸屬判斷勝負，低流量下比 A/B 測試靈敏
 - 安全部署：canary（5% 流量）與 shadow 模式（新管線同步計算但只記錄、不回傳）
 
 ## 基礎設施、環境與 Repo 結構
 
-所有雲端資源以 Terraform 建立，分 dev 與 prod 兩個專案；第一天就設定預算告警並申請 GPU 配額。
+所有雲端資源以 Terraform 建立，分 dev 與 prod 兩個環境（同一 AWS 帳號、不同名稱前綴）；state 存在 S3。
 
 **環境與安全**
 
-- dev：資料只保留 2 週、最小規格，給 CI 與手動測試
-- prod：完整資料與排程、對外 API
-- 密鑰（GitHub token、JWT 簽章金鑰、OAuth secret、資料庫連線）放 Secret Manager，服務以專屬 service account 讀取
-- 每個 job 與服務各自一個最小權限的 service account
-- GitHub Actions 以 Workload Identity Federation 登入，不存金鑰
+- dev：原始事件只保留 2 週、排程關閉，用於基礎設施變更上線前的驗證
+- prod：完整資料與每日排程；對外 API 尚未部署
+- 密鑰放 Secrets Manager（目前只有資料任務的 GitHub token；JWT 簽章金鑰、OAuth secret、資料庫連線待服務部署時加入）
+- 每個 job 與服務使用最小權限的 IAM 角色
+- GitHub Actions 以 OIDC 角色登入，不存金鑰；部署角色沒有建立或修改 IAM 的權限
 
 **成本控制**
 
 | 容易持續收費 | 本專案的做法 |
 | --- | --- |
-| Memorystore | 小型 VM 自架 Redis，或按用量計費的託管 Redis |
-| Vertex AI Vector Search 端點 | FAISS 打包進服務 image |
-| Cloud Composer | Cloud Workflows + Cloud Run Jobs |
-| Cloud SQL（給 MLflow） | 免費 Postgres |
-| GKE | Cloud Run |
-| BigQuery 掃描 | 分區表、指定日期範圍、查詢前 dry run |
+| 託管 Redis 固定費用 | 小型 VM 自架 Redis，或按用量計費的託管 Redis |
+| 向量搜尋端點 | FAISS 打包進服務 image |
+| 託管編排服務 | EventBridge Scheduler + ECS Fargate |
+| 託管資料庫（給 MLflow） | 免費 Postgres |
+| Kubernetes | 不使用 |
+| NAT Gateway | 任務放預設 VPC、用公開 IP（處理敏感資料前要改） |
 
 **Repo 結構（monorepo）**
 
 ```text
-ghrec/
-├── infra/                    # Terraform：dev/、prod/、modules/
-├── pipelines/
-│   ├── ingest/               # 擷取、品質檢查、回補
-│   ├── enrich/               # GitHub API 補齊
-│   ├── features/             # 特徵表、快照
-│   └── workflows/            # Cloud Workflows 定義
-├── ghrec/                    # 共用 Python 套件
-│   ├── data/                 # 快照、資料集讀取
-│   ├── retrieval/            # trending, item_knn, als, lightgcn, two_tower
-│   ├── ranking/              # lightgbm, dcn（選做）
-│   ├── rerank/               # 規則
-│   ├── eval/                 # 分階段指標、分群、顯著性
-│   ├── pipeline.py           # 依設定組裝三階段
-│   └── gate.py
-├── training/                 # 訓練入口、Vertex AI job 規格、Dockerfile
-├── service/                  # FastAPI、Dockerfile（不含 PyTorch）
-├── web/                      # React 前端（Vite）
-├── configs/                  # pipelines/、models/、rerank/
-├── loadtest/                 # k6 或 Locust 腳本
-├── monitoring/               # 監控 job、dashboard 定義
+.
+├── infra/          # Terraform：ci/、dev/、prod/、modules/
+├── ghrec/          # 扁平套件：ingest、enrich、features、data、retrieval、pipeline、rerank、eval、gate、train、s3sync
+├── service/        # FastAPI：app.py、auth.py
+├── web/            # React 前端（Vite）
+├── mlflow/         # MLflow 伺服器映像
 ├── deploy/production.json
+├── Dockerfile      # 服務與資料任務共用
 ├── tests/
+├── docs/
 └── .github/workflows/
 ```
+
+`loadtest/`、`monitoring/` 尚未建立。
 
 ## 工程階段（八週）
 
@@ -439,42 +445,44 @@ ghrec/
 
 即使中途停下，完成的前幾個階段仍是可展示的完整成果。
 
+勾選代表 repo 或開發日誌可查證（2026-12-21）。「已部署」指已在 AWS 執行；「僅程式」指有程式（多半有測試）但未部署。
+
 **階段 1：資料平台（第 1–2 週）**
 
-- [ ] 建立 dev、prod GCP 專案與 Terraform 骨架，設定預算告警
-- [ ] 申請 Vertex AI GPU 配額
-- [ ] 擷取 job：下載、過濾、寫 parquet、品質檢查、manifest、回補參數
-- [ ] Cloud Scheduler + Cloud Run Job 每日執行，失敗告警
-- [ ] 回補最近 3 個月
-- [ ] Repo 補齊 job：GraphQL、快取、速率限制處理
-- [ ] 前處理、特徵表、快照，含時間點正確性測試
-- [ ] MLflow 共用伺服器
+- [x] 建立 dev、prod 環境與 Terraform 骨架，設定預算告警（已部署；同一帳號，預算監看整個帳號）
+- [x] GPU 配額（不需申請，SageMaker 已有，見差異表）
+- [x] 擷取 job：下載、過濾、寫 parquet、品質檢查、manifest、回補參數（已部署）
+- [x] EventBridge Scheduler + ECS 每日執行，失敗告警（已部署；prod 啟用，dev 關閉）
+- [x] 回補最近 3 個月（prod 09-17 到 12-15，其中 29 天未過 QA，決定不補）
+- [x] Repo 補齊 job：GraphQL、快取、速率限制處理（已部署）
+- [x] 前處理、特徵表、快照，含時間點正確性測試（特徵表已部署；快照僅在本機訓練時產生）
+- [ ] MLflow 共用伺服器（記錄程式已完成，伺服器未部署）
 
 **階段 2：模型與評估（第 3–4 週）**
 
 - [ ] 統一介面與設定檔組裝
-- [ ] 分階段評估與分群指標
-- [ ] 趨勢、ItemKNN、ALS
-- [ ] 雙塔與 LightGCN（鄰居抽樣），Vertex AI Custom Job 與 checkpoint
-- [ ] 精排訓練資料生成與 LightGBM LambdaMART
-- [ ] 重排規則
-- [ ] 比較報告：品質、延遲、訓練成本
+- [x] 分階段評估與分群指標
+- [x] 趨勢、ItemKNN、ALS（僅程式，本機訓練；ALS 預設關閉）
+- [ ] 雙塔與 LightGCN（鄰居抽樣），SageMaker training job 與 checkpoint
+- [x] 精排訓練資料生成與 LightGBM LambdaMART（僅程式，本機訓練）
+- [ ] 重排規則（只有 `owner_dedup` 與排除歷史 repo）
+- [ ] 比較報告：品質、延遲、訓練成本（開發日誌有品質與 p99，沒有訓練成本）
 
 **階段 3：線上服務（第 5–6 週）**
 
-- [ ] FastAPI 三階段管線與產物載入
-- [ ] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token
-- [ ] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star
-- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發
-- [ ] IP 與 session 限流、Redis 快取
-- [ ] `/feedback` → Pub/Sub → BigQuery
-- [ ] CD：依 production.json 建置部署、canary
+- [x] FastAPI 三階段管線與產物載入（僅程式）
+- [x] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token（僅程式）
+- [x] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star（僅程式，只對模擬的 GitHub 測過）
+- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發（前端程式與測試已完成，CloudFront module 已寫、未接上、未部署）
+- [x] IP 與 session 限流、Redis 快取（僅程式；Redis 未部署）
+- [x] `/feedback` 寫日誌，不進訓練（僅程式；取代原本的 Pub/Sub → BigQuery）
+- [ ] CD：依 production.json 建置部署、canary（目前只有資料任務的 plan、建映像、換映像部署）
 - [ ] 壓測基準、找瓶頸、逐項優化、紀錄表
 
 **階段 4：MLOps 與營運（第 7–8 週）**
 
-- [ ] Cloud Workflows 每週重訓：champion 重新評估、gate、自動開 PR
-- [ ] 監控 job、Looker Studio dashboard、告警規則
+- [ ] 雲端每週重訓：champion 重新評估、gate、自動開 PR
+- [ ] 監控 job、dashboard、告警規則（目前只有任務失敗與預算告警）
 - [ ] A/B 分組與分析、檢定力分析；interleaving（選做）
 - [ ] Runbook：品質下降排查、回滾
 - [ ] README、設計文件與 ADR 整理
@@ -489,9 +497,9 @@ ghrec/
 | LightGCN 記憶體不足 | GPU OOM | 鄰居抽樣、限制在活躍子圖，或以雙塔為主力 |
 | GitHub API 速率限制 | 補齊 job 長時間未完成 | 只補活躍 repo、快取、斷點續跑 |
 | 時間點洩漏 | 離線指標異常好、上線後落差大 | 特徵計算單元測試：特徵時間戳必須早於區段起點 |
-| GPU 配額不足 | Vertex AI job 無法排程 | 第一天申請配額；期間先用 CPU 模型 |
+| GPU 配額有限（SageMaker `ml.g5.xlarge` 隨需、Spot 各 1） | 訓練工作排不上 | 一次只跑一個 GPU 工作；期間先用 CPU 模型 |
 | Spot GPU 被回收 | 訓練中斷 | 每個 epoch 存 checkpoint，重啟時接續 |
-| 費用失控 | 預算告警 | 只在必要時常駐；壓測前設最大實例數；BigQuery dry run |
+| 費用失控 | 預算告警 | 只在必要時常駐；壓測前設最大實例數 |
 | 線上流量太少 | A/B 結果無顯著性 | 檢定力分析說明限制；改用 interleaving |
 
 **後續獨立專案**
@@ -501,9 +509,9 @@ ghrec/
 
 ## 微軟 Azure 對應服務
 
-改用微軟生態時，架構與流程不變，只替換託管服務；最大的簡化是 Azure Machine Learning 內建 MLflow tracking，不必自架 MLflow 伺服器。
+本表以原始的 GCP 設計為基準，未隨 AWS 實作更新。改用微軟生態時，架構與流程不變，只替換託管服務；最大的簡化是 Azure Machine Learning 內建 MLflow tracking，不必自架 MLflow 伺服器。
 
-| 用途 | GCP（本文件） | Azure 對應 | 備註 |
+| 用途 | GCP（原始設計） | Azure 對應 | 備註 |
 | --- | --- | --- | --- |
 | API 服務 | Cloud Run | Azure Container Apps | 同樣支援 revision 流量分配，可做 canary |
 | 批次 job | Cloud Run Jobs | Azure Container Apps Jobs | 支援排程觸發 |

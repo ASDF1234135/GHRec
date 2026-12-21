@@ -1,11 +1,12 @@
 """Three-stage pipeline: multi-route recall -> LightGBM LambdaRank -> rule rerank."""
-import pickle
+import hashlib, os, pickle
+from datetime import datetime, timezone
 
 import numpy as np
 from lightgbm import LGBMRanker
 
 from .rerank import owner_dedup
-from .retrieval import ALS, ItemKNN, Owner, Trending
+from .retrieval import ALS, ItemKNN, Owner, Trending, _top
 
 
 class Pipeline:
@@ -16,6 +17,7 @@ class Pipeline:
         self.ranker = None
         n = len(repos)  # repo metadata (see set_meta); zeros/empty when not enriched
         self.lang, self.topics, self.age, self.has_meta = np.full(n, -1), [frozenset()] * n, np.zeros(n), np.zeros(n)
+        self.lang_names = []  # lang code -> GitHub language name
 
     def set_meta(self, meta, T, asof=None):
         """meta: ghrec.enrich history. created_at never changes, so age is always safe; language and topics do
@@ -29,6 +31,7 @@ class Pipeline:
             if r["fetched_at"] <= asof:
                 self.lang[i] = langs.setdefault(r["language"], len(langs)) if r["language"] else -1
                 self.topics[i] = frozenset(r["topics"] or [])
+        self.lang_names = list(langs)
 
     def hist_idx(self, names) -> set[int]:
         return {self.r2i[n] for n in names if n in self.r2i}  # unknown repos are ignored
@@ -78,7 +81,26 @@ class Pipeline:
 
     def recommend(self, names, k=10) -> list[dict]:
         hi = self.hist_idx(names)
-        c = self.candidates(hi)
+        return self._rank(self.candidates(hi), hi, k)
+
+    def language_code(self, language: str) -> int | None:
+        """Case-insensitive; None if the model has no repo in that language."""
+        return next((i for i, n in enumerate(self.lang_names) if n.lower() == language.lower()), None)
+
+    def trending_in(self, code: int, k=10) -> list[dict]:
+        t = next(r for r in self.retrievers if r.name == "trending")
+        top = _top(np.where(self.lang == code, t.s, 0), (), self.quotas["trending"])  # filter before the quota cut
+        return self._rank({i: {"trending": (s, rank)} for rank, (i, s) in enumerate(top.items())}, set(), k)
+
+    def similar(self, name: str, k=10) -> list[dict] | None:
+        """Item-to-item neighbours by ItemKNN cosine; None if the repo is not in the model."""
+        if (i := self.r2i.get(name)) is None:
+            return None
+        knn = next(r for r in self.retrievers if r.name == "item_knn")
+        sc = knn.retrieve({i}, self.quotas["item_knn"])
+        return [{"repo": self.repos[j], "score": sc[j], "sources": ["item_knn"]} for j in owner_dedup(list(sc), self.repos, k)]
+
+    def _rank(self, c, hi, k) -> list[dict]:
         if not c:
             return []
         ids, X = self._feats(c, hi)
@@ -88,10 +110,20 @@ class Pipeline:
         return [{"repo": self.repos[i], "score": float(scores[i]), "sources": list(c[i])} for i in top]
 
     def save(self, path):
+        self.built_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with open(path, "wb") as f:
             pickle.dump(self, f)
 
     @staticmethod
     def load(path) -> "Pipeline":
         with open(path, "rb") as f:  # internal artifact only; never load untrusted pickles
-            return pickle.load(f)
+            digest = hashlib.sha1()
+            while chunk := f.read(1 << 20):
+                digest.update(chunk)
+            f.seek(0)
+            p = pickle.load(f)
+        p.version = digest.hexdigest()[:12]  # content hash: same file, same version
+        # files saved before these attributes existed
+        p.lang_names = getattr(p, "lang_names", [])
+        p.built_at = getattr(p, "built_at", None) or datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).isoformat(timespec="seconds")
+        return p
