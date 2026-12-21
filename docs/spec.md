@@ -359,8 +359,8 @@ pipeline:
 | 對象 | TTL | 位置 |
 | --- | --- | --- |
 | 個人推薦結果 | 10 分鐘 | Redis（未設 `REDIS_URL` 時退回行程內記憶體） |
-
-趨勢清單與相似 repo 的快取未實作。
+| 趨勢清單（每種語言一份） | 1 小時 | 同上 |
+| 相似 repo | 1 天 | 同上 |
 
 **產物載入**：服務啟動時讀 `MODEL_PATH` 的 pickle；`Dockerfile` 把 `artifacts/` 打包進 image，image 即版本。CI 建出的映像沒有 champion，只能跑資料任務。Redis 與承載 API 的 AWS 服務尚未部署。
 
