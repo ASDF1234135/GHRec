@@ -4,11 +4,12 @@ import argparse, json, os, sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from .data import SPANS, clean, prepare, snapshot_version, split, synthetic
-from .eval import evaluate
-from .gate import gate
+from .eval import _ci, evaluate
+from .gate import GATED_SEGMENTS, gate
 from .pipeline import Pipeline
 
 
@@ -35,10 +36,14 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
     chal.refit(hist)  # ranker learned on retr->rank; serve with everything before the test week
     # segment labels only, not model features, so the latest fetched language is fine
     lang = None if meta is None else dict(meta.sort("fetched_at").select("repo", "language").iter_rows())
-    m = evaluate(chal, hist, seg["test"], lang)
+    mu, cu = {}, {}  # segment NDCG per user
+    m = evaluate(chal, hist, seg["test"], lang, mu)
     champ_path, cm = artifacts / "champion.pkl", None
     if champ_path.exists():
-        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"], lang)
+        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"], lang, cu)
+        for s in GATED_SEGMENTS:
+            lo, hi = _ci(np.array(mu[s]) - np.array(cu[s]))
+            m |= {f"{s}_minus_champion_lo": lo, f"{s}_minus_champion_hi": hi}
     ok, why = gate(m, cm)
     if ok:
         artifacts.mkdir(parents=True, exist_ok=True)

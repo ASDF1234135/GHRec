@@ -9,6 +9,10 @@ terraform {
 data "aws_caller_identity" "me" {}
 data "aws_region" "current" {}
 
+locals {
+  env = trimprefix(var.prefix, "ghrec-")
+}
+
 # shortcut: default VPC with public IPs (no NAT cost); move to a dedicated VPC with private subnets before storing sensitive data.
 data "aws_vpc" "default" {
   default = true
@@ -126,6 +130,15 @@ resource "aws_iam_role_policy" "task_s3" {
   })
 }
 
+resource "aws_iam_role_policy" "task_metrics" {
+  role = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    # PutMetricData has no resource-level permissions; the namespace condition is the only way to limit it
+    Statement = [{ Effect = "Allow", Action = ["cloudwatch:PutMetricData"], Resource = "*", Condition = { StringEquals = { "cloudwatch:namespace" = "GHRec" } } }]
+  })
+}
+
 # ---------- daily job ----------
 resource "aws_ecs_cluster" "this" {
   name = var.prefix
@@ -148,11 +161,12 @@ resource "aws_ecs_task_definition" "daily" {
     name      = "daily"
     image     = var.image
     essential = true
-    # pull data -> ingest yesterday -> push (so a later failure cannot lose the day) -> refresh repo metadata -> feature tables -> push data. Any failure stops the chain.
-    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.enrich --root /data --limit 5000 && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push"]
+    # pull data -> ingest yesterday -> push (so a later failure cannot lose the day) -> refresh repo metadata -> feature tables -> push data -> monitor (last, so its failure alerts but loses nothing). Any failure stops the chain.
+    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.enrich --root /data --limit 5000 && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.monitor --root /data"]
     environment = [
       { name = "DATA_BUCKET", value = aws_s3_bucket.data.bucket },
       { name = "DATA_ROOT", value = "/data" },
+      { name = "GHREC_ENV", value = local.env },
     ]
     secrets = [{ name = "GITHUB_TOKEN", valueFrom = aws_secretsmanager_secret.github_token.arn }]
     logConfiguration = {
@@ -263,13 +277,40 @@ resource "aws_sns_topic_policy" "alerts" {
   arn = aws_sns_topic.alerts.arn
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sns:Publish"
-      Resource  = aws_sns_topic.alerts.arn
-    }]
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.alerts.arn
+      },
+      {
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.alerts.arn
+        Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.me.account_id } }
+      },
+    ]
   })
+}
+
+# Published once a day by ghrec.monitor. Volume needs no alarm: ingest already fails outside 0.5-2x the 7-day mean.
+# DriftScore 0.1 is the usual PSI "moderate shift" line, about twice the highest value in prod history (0.043, 2026-09 to 12).
+resource "aws_cloudwatch_metric_alarm" "monitor" {
+  for_each            = var.daily_schedule_enabled ? { DriftScore = 0.1, ModelAgeDays = 14 } : {} # no schedule, no metrics
+  alarm_name          = "${var.prefix}-${each.key}"
+  alarm_description   = "Details: s3://${aws_s3_bucket.data.bucket}/reports/monitor/<date>.json"
+  namespace           = "GHRec"
+  metric_name         = each.key
+  dimensions          = { Env = local.env }
+  statistic           = "Maximum"
+  period              = 86400
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = each.value
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
 }
 
 resource "aws_budgets_budget" "monthly" {
@@ -283,7 +324,7 @@ resource "aws_budgets_budget" "monthly" {
     for_each = var.budget_tag_filter ? [1] : []
     content {
       name   = "TagKeyValue"
-      values = [format("user:env$%s", trimprefix(var.prefix, "ghrec-"))]
+      values = [format("user:env$%s", local.env)]
     }
   }
 

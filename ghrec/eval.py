@@ -23,12 +23,13 @@ def _ci(d, n=1000, seed=0):
     return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))
 
 
-def evaluate(pipe, hist_df, test_df, lang: dict | None = None) -> dict:
+def evaluate(pipe, hist_df, test_df, lang: dict | None = None, per_user: dict | None = None) -> dict:
     """hist_df/test_df have user, repo columns. Relevant = test repos not already in history.
     Repos unknown to the model still count as misses, so champion/challenger are compared fairly.
     Segments (<name>_ndcg@10, <name>_n users) depend only on the data and `lang` (repo -> language), never on
     the model, so champion and challenger are scored on the same users. new_repo needs hist_df["ts"] and
-    tail_lang needs `lang`; otherwise their n is 0. Segment NDCG counts only that segment's relevant repos."""
+    tail_lang needs `lang`; otherwise their n is 0. Segment NDCG counts only that segment's relevant repos.
+    per_user, if given, receives each segment's NDCG list; the user order is the same for every model, so lists can be paired."""
     hist = {u: set(g["repo"]) for (u,), g in hist_df.group_by("user")}
     extra = pipe.retrievers[2:]  # owner, and als when enabled: reported standalone too
     out = {"e2e": [], "pop": [], "knn": [], "recall": [], **{r.name: [] for r in extra}}
@@ -73,6 +74,8 @@ def evaluate(pipe, hist_df, test_df, lang: dict | None = None) -> dict:
     for r in extra:
         dr = np.array(out["e2e"]) - np.array(out[r.name]); l, h = _ci(dr)
         vs |= {f"e2e_minus_{r.name}": float(dr.mean()) if len(dr) else 0.0, f"e2e_minus_{r.name}_lo": l, f"e2e_minus_{r.name}_hi": h}
+    if per_user is not None:
+        per_user.update(segs)
     for name, v in segs.items():
         vs |= {f"{name}_ndcg@10": float(np.mean(v)) if v else 0.0, f"{name}_n": len(v)}
     return {**vs, "e2e_minus_knn": float(d.mean()) if len(d) else 0.0, "e2e_minus_knn_lo": lo, "e2e_minus_knn_hi": hi,

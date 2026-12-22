@@ -44,7 +44,7 @@ jobs:
             *) echo "::warning::production.json has no remote champion ($model), training without one" ;;
           esac
       # k-core 2,3: the default 5,10 leaves no data at the current event volume
-      - run: python -m ghrec.train --T "$T" --k 2,3 --models-uri "$BUCKET/models" > report.json
+      - run: python -m ghrec.train --T "$T" --k 2,3 --als 200 --models-uri "$BUCKET/models" > report.json
       - name: Upload the report
         if: ${{ !cancelled() }}
         run: |

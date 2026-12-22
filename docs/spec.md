@@ -220,8 +220,8 @@ pipeline:
 | 擷取與品質檢查 | 每日 | ECS Fargate（已部署） | 原始事件分區、manifest |
 | Repo 補齊 | 每日 | 同一任務（已部署） | repo 中繼資料歷史 |
 | 特徵更新 | 每日 | 同一任務（已部署） | 特徵表 |
-| 重訓與晉升 | 每週一 06:17 UTC，可手動觸發 | GitHub Actions（尚未實跑） | gate 報告；通過時另有模型與 PR |
-| 監控指標 | 每日 | 未實作 | 監控指標、漂移報告 |
+| 重訓與晉升 | 每週一 06:17 UTC，可手動觸發 | GitHub Actions `retrain.yml` | gate 報告；通過時另有模型與 PR |
+| 監控指標 | 每日 | 每日任務的最後一步（`ghrec/monitor.py`） | CloudWatch 指標、`reports/monitor/<日期>.json` |
 
 **每週重訓流程**
 
@@ -369,25 +369,25 @@ pipeline:
 
 ## 監控、壓測與線上實驗
 
-重訓報告只負責實驗紀錄；線上健康、資料品質與模型衰退分別由 CloudWatch 與排程 job 負責，並各自有告警。目前只有「每日任務失敗或無法啟動」的 SNS 告警與月預算通知（監看整個帳號）已部署，下表其餘未實作。
+重訓報告只負責實驗紀錄；線上健康、資料品質與模型衰退分別由 CloudWatch 與排程 job 負責，並各自有告警。已有的告警：每日任務失敗或無法啟動、API 5xx 與 p99、資料漂移、模型天數、月預算（監看整個帳號）。下表其餘未實作。
 
 **監控**
 
 | 對象 | 指標 | 工具 | 告警條件 |
 | --- | --- | --- | --- |
 | 服務 | p50/p99 延遲、錯誤率、請求量、實例數 | CloudWatch（含日誌指標） | p99 或錯誤率超過 SLO |
-| 資料 | 每日事件量、新 repo 比例、語言分佈 | 監控 job → CloudWatch / S3 | 偏離 7 天平均過多、擷取失敗 |
-| 漂移 | 特徵分佈變化 | Evidently 報告存 S3 | 每週檢視 |
+| 資料 | 每日事件量（與前 7 天平均的比值）、新 repo 比例、事件類型與語言分佈 | 監控 job → CloudWatch / S3 | 擷取失敗，或事件量超出前 7 天平均的 0.5–2 倍（由擷取的 QA 擋下，任務失敗即告警） |
+| 漂移 | 最近 7 天對前 7 天的事件類型與語言 PSI，取較大者（不用 Evidently） | 監控 job → CloudWatch / S3 | 大於 0.1（prod 歷史最高約 0.043）；任一週不足 4 天則不計算 |
 | 模型 | champion 在滾動時間窗的 NDCG@10 | 監控 job | 較上線時下降超過門檻 → 提前重訓 |
-| 產物 | 模型距上次訓練天數 | 監控 job | 超過 14 天 |
+| 產物 | 距資料 bucket 中最新 `models/<版本>/champion.pkl` 上傳的天數（不是線上實際部署的版本） | 監控 job → CloudWatch / S3 | 超過 14 天；尚無模型時不計算 |
 | 線上行為 | 各召回管道的曝光與點擊比例 | 回饋日誌 | 每週檢視 |
 
 **壓測與優化**
 
 - SLO：目標流量下 p99 < 200 ms、錯誤率 < 0.1%（目標流量在第一次基準測試後訂定）
-- 流量組合：已知使用者、僅有即時歷史的新使用者、趨勢與相似 repo 三類請求，各自的比例寫在腳本設定
+- 流量組合：已知使用者、僅有即時歷史的新使用者、趨勢與相似 repo 三類請求，比例預設 50/30/20，可用環境變數調整；腳本無法登入 GitHub，已知使用者以 20–50 筆喜歡清單模擬
 - 測試類型：基準、負載、壓力、突波、長時間（記憶體洩漏）
-- 工具：k6 或 Locust，在同一雲端區域執行；壓測前設定服務最大實例數
+- 工具：k6（[`loadtest/`](../loadtest)，已在本機對合成模型驗證，尚未對部署的服務執行），在同一雲端區域執行；壓測前設定服務最大實例數
 - 找瓶頸：各階段計時、OpenTelemetry 追蹤、py-spy
 - 優化手段依序嘗試，一次一項並重新量測：召回並行、非同步 I/O、特徵組裝向量化、HNSW `efSearch`、結果快取、orjson、服務併發與資源設定
 - 每次優化的 p50、p99、最大 RPS 記錄成表格，放進 README
@@ -426,10 +426,11 @@ pipeline:
 ```text
 .
 ├── infra/          # Terraform：ci/、dev/、prod/、modules/
-├── ghrec/          # 扁平套件：ingest、enrich、features、data、retrieval、pipeline、rerank、eval、gate、train、s3sync
+├── ghrec/          # 扁平套件：ingest、enrich、features、data、retrieval、pipeline、rerank、eval、gate、train、s3sync、monitor
 ├── service/        # FastAPI：app.py、auth.py
 ├── web/            # React 前端（Vite）
 ├── mlflow/         # MLflow 伺服器映像（未使用）
+├── loadtest/       # k6 壓測腳本
 ├── deploy/production.json
 ├── Dockerfile      # 服務與資料任務共用
 ├── tests/
@@ -437,7 +438,7 @@ pipeline:
 └── .github/workflows/
 ```
 
-`loadtest/`、`monitoring/` 尚未建立。
+監控程式在 `ghrec/monitor.py`，告警在 `infra/modules/data_platform`。
 
 ## 工程階段（八週）
 
@@ -479,12 +480,12 @@ pipeline:
 - [x] IP 與 session 限流、Redis 快取（僅程式；Redis 未部署）
 - [x] `/feedback` 寫日誌，不進訓練（僅程式；取代原本的 Pub/Sub → BigQuery）
 - [ ] CD：依 production.json 建置部署、canary（目前只有資料任務的 plan、建映像、換映像部署）
-- [ ] 壓測基準、找瓶頸、逐項優化、紀錄表
+- [ ] 壓測基準、找瓶頸、逐項優化、紀錄表（k6 腳本已完成，尚未對部署的服務執行）
 
 **階段 4：MLOps 與營運（第 7–8 週）**
 
-- [ ] 雲端每週重訓：champion 重新評估、gate、自動開 PR（workflow 與角色已寫，尚未 apply 與實跑）
-- [ ] 監控 job、dashboard、告警規則（目前只有任務失敗與預算告警）
+- [x] 雲端每週重訓：champion 重新評估、gate、自動開 PR（`retrain.yml`）
+- [ ] 監控 job、dashboard、告警規則（監控 job 與告警已完成；沒有 dashboard，champion 滾動 NDCG 只在每週重訓時重算）
 - [ ] A/B 分組與分析、檢定力分析；interleaving（選做）
 - [ ] Runbook：品質下降排查、回滾
 - [ ] README、設計文件與 ADR 整理

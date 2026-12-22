@@ -63,6 +63,9 @@ def test_gate_segment_regression():
     for s in ("new_user", "new_repo"):
         assert gate({**BASE, f"{s}_ndcg@10": 0.097}, CHAMP) == (False, f"{s} segment regressed more than 2%")
         assert gate({**BASE, f"{s}_ndcg@10": 0.099}, CHAMP) == (True, "ok")
+    drop = {**BASE, "new_user_ndcg@10": 0.05}
+    assert gate({**drop, "new_user_minus_champion_hi": 0.01}, CHAMP) == (True, "ok")  # the interval includes "no change"
+    assert gate({**drop, "new_user_minus_champion_hi": -0.01}, CHAMP)[0] is False
     assert gate({**BASE, "new_user_ndcg@10": 0.0, "new_user_n": 29}, CHAMP) == (True, "ok")  # too few users
     assert gate({**BASE, "new_user_ndcg@10": 0.0}) == (True, "ok")  # no champion
 
