@@ -64,6 +64,14 @@ def test_pipeline_beats_popularity_and_promotes(trained):
     assert trained[1]["promoted"] and m["e2e_ndcg@10"] > m["popularity_ndcg@10"] > 0
 
 
+def test_production_json_contract(tmp_path, monkeypatch):
+    _no_knn_check(monkeypatch)
+    res = run(synthetic(T), T, tmp_path, tmp_path / "production.json", models_uri="s3://b/models")
+    v = Pipeline.load(tmp_path / "champion.pkl").version
+    assert json.loads((tmp_path / "production.json").read_text()) == {
+        "version": v, "snapshot": "2026-11-08", "model": f"s3://b/models/{v}/champion.pkl", "metrics": res["challenger"]}
+
+
 def test_gate_blocks_challenger_not_beating_item_knn():
     m = {"p99_ms": 1, "e2e_ndcg@10": 0.105, "item_knn_ndcg@10": 0.107}
     assert gate(m) == (False, "does not beat ItemKNN")
@@ -398,15 +406,16 @@ class _FakeBucket:
 
 
 def test_s3sync_round_trip_and_skips_unchanged(tmp_path, monkeypatch):
-    store = {"raw_events/date=2026-11-01/events.parquet": b"abc"}
+    store = {"raw_events/date=2026-11-01/events.parquet": b"abc", "models/abc/champion.pkl": b"m", "reports/retrain/2026-11-01.json": b"r"}
     root = tmp_path / "data"
     monkeypatch.setattr(s3sync, "_bucket", lambda: (_FakeBucket(store), root))
     s3sync.pull()
     assert (root / "raw_events/date=2026-11-01/events.parquet").read_bytes() == b"abc"
+    assert not (root / "models").exists() and not (root / "reports").exists()
     (root / "raw_events/date=2026-11-02").mkdir()
     (root / "raw_events/date=2026-11-02/events.parquet").write_bytes(b"new!")
     s3sync.push()
-    assert store["raw_events/date=2026-11-02/events.parquet"] == b"new!" and len(store) == 2
+    assert store["raw_events/date=2026-11-02/events.parquet"] == b"new!" and len(store) == 4
 
 
 def _events(rows):

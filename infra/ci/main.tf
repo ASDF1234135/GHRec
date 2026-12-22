@@ -63,9 +63,11 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  data_bucket_arn = "arn:aws:s3:::ghrec-prod-data-${data.aws_caller_identity.me.account_id}" # created by infra/prod
   trust = { for name, subs in {
     ci    = ["pull_request", "ref:refs/heads/main"]
     build = ["ref:refs/heads/main"]
+    train = ["ref:refs/heads/main"]
     } : name => jsonencode({
       Version = "2012-10-17"
       Statement = [{
@@ -110,6 +112,26 @@ resource "aws_iam_role_policy" "ecr_push" {
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage"] # docker push reads the manifest back (HEAD)
         Resource = "arn:aws:ecr:ap-southeast-2:${data.aws_caller_identity.me.account_id}:repository/ghrec-*"
       },
+    ]
+  })
+}
+
+# Weekly retrain (.github/workflows/retrain.yml): read the training data, read and write models, write reports. Main only, because
+# whoever writes models/ controls a pickle that others load.
+resource "aws_iam_role" "train" {
+  name               = "ghrec-ci-train"
+  assume_role_policy = local.trust.train
+}
+
+resource "aws_iam_role_policy" "train" {
+  name = "train"
+  role = aws_iam_role.train.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = "s3:ListBucket", Resource = local.data_bucket_arn },
+      { Effect = "Allow", Action = "s3:GetObject", Resource = [for p in ["raw_events", "repo_meta", "models"] : "${local.data_bucket_arn}/${p}/*"] },
+      { Effect = "Allow", Action = "s3:PutObject", Resource = [for p in ["models", "reports"] : "${local.data_bucket_arn}/${p}/*"] },
     ]
   })
 }

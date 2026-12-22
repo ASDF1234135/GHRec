@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+NOT_DATA = ("models/", "reports/")  # written by the weekly retrain; the daily job needs neither
+
 
 def _bucket():
     import boto3  # imported here so local runs and tests need no AWS SDK
@@ -16,7 +18,7 @@ def pull() -> None:
     bucket, root = _bucket()
     for o in bucket.objects.all():
         dest = root / o.key
-        if dest.exists() and dest.stat().st_size == o.size:
+        if o.key.startswith(NOT_DATA) or dest.exists() and dest.stat().st_size == o.size:
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         bucket.download_file(o.key, str(dest))
