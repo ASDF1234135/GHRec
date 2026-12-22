@@ -45,9 +45,13 @@ def _fetch(chunk: list[str], post_fn, now) -> tuple[list[dict], int | None]:
     data = resp.get("data")
     if data is None:
         raise RuntimeError(f"GraphQL error: {errs}")
+    # a null row means "gone" and drop_spam() removes the repo, so a temporary error must not produce one
+    failed = {e["path"][0] for e in errs if e.get("path") and e.get("type") != "NOT_FOUND"}
     rows = []
     for j, repo in enumerate(chunk):
-        n = data.get(f"r{j}")  # None = missing/renamed/private repo (NOT_FOUND error is expected, ignore)
+        n = data.get(f"r{j}")  # None = deleted/private repo (NOT_FOUND)
+        if n is None and f"r{j}" in failed:
+            continue  # retried on the next run
         row = dict.fromkeys(SCHEMA)
         row.update(repo=repo, fetched_at=now)
         if n:

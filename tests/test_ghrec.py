@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from ghrec.data import clean, prepare, snapshot_version, split, synthetic
+from ghrec.data import clean, drop_spam, prepare, snapshot_version, split, synthetic
 from ghrec.gate import gate
 from ghrec.pipeline import Pipeline
 from ghrec.retrieval import Owner
@@ -33,6 +33,18 @@ def test_extract_keeps_only_real_engagement(tmp_path):
     df = extract([str(p)])
     assert sorted(df["type"]) == sorted(["WatchEvent", "ForkEvent", "PullRequestEvent", "IssueCommentEvent", "PullRequestReviewEvent"])
     assert df["ts"][0].year == 2026
+
+
+def test_drop_spam():
+    ok, gone, old = datetime(2020, 1, 1), None, datetime(2026, 1, 1)
+    meta = pl.DataFrame([("x/real", ["cli"], ok, T), ("x/aria", ["file-download"], ok, T), ("s/ps-desktop", ["photoshop-download"], ok, T),
+                         ("s/gone", ["cli"], ok, old), ("s/gone", None, gone, T), ("x/back", None, gone, old), ("x/back", [], ok, T)],
+                        schema={"repo": pl.String, "topics": pl.List(pl.String), "created_at": pl.Datetime("us"), "fetched_at": pl.Datetime("us")}, orient="row")
+    star = lambda u, *repos: [(u, r, "WatchEvent", T) for r in repos]
+    df = pl.DataFrame(star("farm", "s/ps-desktop", "s/gone", "x/real", "n/unknown") + star("fan", "s/gone", "x/real", "x/aria", "x/back")
+                      + [("dev", "x/aria", "IssuesEvent", T)], schema=["user", "repo", "type", "ts"], orient="row")
+    # the farm account goes entirely; a real user only loses the fake repo; a repo that came back and a real downloader stay
+    assert sorted(drop_spam(df, meta).select("user", "repo").rows()) == [("dev", "x/aria"), ("fan", "x/aria"), ("fan", "x/back"), ("fan", "x/real")]
 
 
 def test_clean_drops_bots_self_and_dupes():
@@ -320,6 +332,14 @@ def test_enrich_batches_caches_and_skips_bad_names(tmp_path):
     assert m.filter(pl.col("repo") == "a/1")["readme_head"][0] == "x" * 500
     calls.clear()
     assert enrich(repos, path, _fake_post(calls))["requested"] == 0 and not calls  # fresh cache: no API calls
+
+
+def test_enrich_does_not_record_a_temporary_error_as_a_removed_repo(tmp_path):
+    path = tmp_path / "m.parquet"
+    post = lambda q: {"data": {"rateLimit": {"remaining": 5000}, "r0": None, "r1": None},
+                      "errors": [{"type": "NOT_FOUND", "path": ["r0"]}, {"type": "SERVICE_UNAVAILABLE", "path": ["r1"]}]}
+    assert enrich(["o/gone", "o/busy"], path, post)["fetched"] == 1
+    assert pl.read_parquet(path)["repo"].to_list() == ["o/gone"]
 
 
 def test_enrich_resumes_after_rate_limit_and_refetches_stale(tmp_path):

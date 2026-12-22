@@ -2,6 +2,29 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-22（二）：過濾假 repo、修正精排過擬合
+
+### 決定
+
+- **過濾假 repo 與洗星帳號**（`drop_spam`）：GitHub 已查無此 repo，或只有 star 且帶誘餌 topic（`*-download`、`*-2026` 等）；至少 2 個且至少一半互動 repo 是假的帳號一併移除。模型 repo 從 17,449 降到 13,080。抽查 100 個「查無」的 repo，GitHub 全部確認不存在。
+- **精排改用小樹加正則化**（7 葉、每葉至少 500 筆、學習率 0.05、L2 10）：在驗證週比較 10 種設定選出，測試週只用來做最後的 gate。
+- **同一 owner 最多 2 個的規則不變**：這是多樣性規則，代價約 0.013 NDCG。
+
+### 精排為何輸給 ALS
+
+1. 過擬合：訓練群組只有約 1,400 個，舊設定在訓練週 0.197、驗證週只有 0.122，新設定驗證週 0.131。
+2. 比較不公平：精排要遵守 owner 上限，單獨的 ALS 不用。驗證週 ALS 套上同樣規則後從 0.125 降到 0.113。
+
+### 結果
+
+- 新模型（T=12-21，同一測試週）：NDCG@10 0.1171，舊 champion 在相同資料上 0.1104，ItemKNN 0.0982。
+- 和不受 owner 上限的 ALS（0.1222）相比差 -0.005，95% 區間 -0.013 到 0.002，已不顯著；修正前是顯著輸。
+
+### 已知限制
+
+- 剛上架、還沒被下架、也沒有誘餌 topic 的假 repo 仍會漏掉；沒有中繼資料的 repo 不判斷。
+- 被作者刪除或轉私人的正常 repo 也會移除（連結已失效）。
+
 ## 2026-12-22：API、前端、每週重訓、監控上線
 
 ### 決定
@@ -31,9 +54,9 @@
 
 ### 待辦
 
-1. 建 GitHub OAuth App，把 id 與 secret 加進 `ghrec-prod/app`，實測登入。
+1. ~~建 GitHub OAuth App，把 id 與 secret 加進 `ghrec-prod/app`，實測登入。~~（完成）
 2. 手動跑一次 `retrain`，並開啟「Allow GitHub Actions to create and approve pull requests」。
-3. 查精排為何輸給 ALS；過濾可疑 repo。
+3. ~~查精排為何輸給 ALS；過濾可疑 repo。~~（見上一節）
 4. 申請提高 Lambda 並行上限。
 5. 未做：雙塔、LightGCN、`mmr_diversity`／`exploration` 重排、canary、dashboard。
 
