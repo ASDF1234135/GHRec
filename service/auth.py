@@ -17,7 +17,9 @@ def secret() -> str:
 
 
 def ip(request: Request) -> str:
-    # shortcut: behind a CDN/LB this is the proxy's address; run uvicorn with --proxy-headers before enabling the IP limits in prod
+    # the CDN overwrites x-viewer-ip with the real client; without ORIGIN_SECRET anyone could send that header, so it is ignored
+    if os.environ.get("ORIGIN_SECRET") and (viewer := request.headers.get("x-viewer-ip")):
+        return viewer
     return request.client.host if request.client else "?"
 
 

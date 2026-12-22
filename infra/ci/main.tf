@@ -110,11 +110,13 @@ resource "aws_iam_role_policy" "ecr_push" {
         Action   = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:BatchGetImage"] # docker push reads the manifest back (HEAD)
         Resource = "arn:aws:ecr:ap-southeast-2:${data.aws_caller_identity.me.account_id}:repository/ghrec-*"
       },
+      # the promoted model goes into the image
+      { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::ghrec-prod-data-${data.aws_caller_identity.me.account_id}/models/*" },
     ]
   })
 }
 
-# Deploy roles: swap the image of the daily task and nothing else. They can register a task definition, repoint the schedule at it
+# Deploy roles: swap the image of the daily task and of the API, publish the web files, and nothing else. They can register a task definition, repoint the schedule at it
 # and pass the three task roles to ECS/Scheduler; there is no iam:Create*/Put*/Attach*, so a plan that touches anything else fails
 # with AccessDenied instead of applying. Only a job running in the GitHub environment of the same name can assume them
 # (prod requires a reviewer; see .github/workflows/cd.yml). Structural changes (new services, IAM) stay a manual local apply.
@@ -156,6 +158,8 @@ resource "aws_iam_role_policy" "deploy" {
         Action   = "scheduler:UpdateSchedule"
         Resource = "arn:aws:scheduler:ap-southeast-2:${data.aws_caller_identity.me.account_id}:schedule/default/ghrec-${each.key}-daily"
       },
+      { Effect = "Allow", Action = "lambda:UpdateFunctionCode", Resource = "arn:aws:lambda:ap-southeast-2:${data.aws_caller_identity.me.account_id}:function:ghrec-${each.key}-api" },
+      { Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::ghrec-${each.key}-web-${data.aws_caller_identity.me.account_id}/*" },
       {
         Effect   = "Allow"
         Action   = "iam:PassRole"

@@ -1,4 +1,5 @@
-# CD, first half: show what a PR would change in AWS, and publish the image on merge. Applying is still manual (no apply role yet).
+# CD: show what a PR would change in AWS; on merge build the image and deploy the API and the web files, dev first, then prod
+# (which waits for approval). Infrastructure changes go through deploy.yml or a manual apply.
 # Needs one repo secret: ALERT_EMAIL (the SNS subscription address; keeps it out of git).
 name: cd
 on:
@@ -6,7 +7,7 @@ on:
     paths: ["infra/**", ".github/workflows/cd.yml"]
   push:
     branches: [main]
-    paths: ["ghrec/**", "service/**", "Dockerfile", "pyproject.toml"]
+    paths: ["ghrec/**", "service/**", "web/**", "deploy/production.json", "Dockerfile", "pyproject.toml", ".github/workflows/deploy-app.yml"]
 permissions:
   id-token: write
   contents: read
@@ -40,17 +41,40 @@ jobs:
   image:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    outputs:
+      has_model: ${{ steps.model.outputs.has_model }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
         with: { role-to-assume: "${{ env.BUILD_ROLE }}", aws-region: "${{ env.AWS_REGION }}" }
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
-      # The image has no champion model (artifacts/ is not in git): fine for the data jobs. The API image needs the promote step first.
+      # deploy/production.json names the promoted model, so a rollback is a revert of that file.
+      - id: model
+        run: |
+          uri=$(jq -r .model deploy/production.json)
+          case "$uri" in
+            s3://*)
+              aws s3 cp --only-show-errors "$uri" artifacts/champion.pkl
+              # the model is a pickle, so ship only the exact file that was reviewed
+              [ "$(sha1sum artifacts/champion.pkl | cut -c1-12)" = "$(jq -r .version deploy/production.json)" ] || { echo "::error::$uri does not match its version"; exit 1; }
+              echo "has_model=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "no model in S3: the image is fine for the data jobs, the API is not deployed" ;;
+          esac
       - run: |
           tag=${GITHUB_SHA::7}
+          # Lambda rejects the multi-manifest index that provenance attestations produce
           for env in dev prod; do
-            docker build -t ${{ steps.ecr.outputs.registry }}/ghrec-$env:$tag .
+            docker build --provenance=false -t ${{ steps.ecr.outputs.registry }}/ghrec-$env:$tag .
             docker push ${{ steps.ecr.outputs.registry }}/ghrec-$env:$tag
           done
           echo "pushed tag $tag" >> "$GITHUB_STEP_SUMMARY"
+  deploy-dev:
+    needs: image
+    if: needs.image.outputs.has_model == 'true'
+    uses: ./.github/workflows/deploy-app.yml
+    with: { env: dev }
+  deploy-prod:
+    needs: deploy-dev
+    uses: ./.github/workflows/deploy-app.yml
+    with: { env: prod }

@@ -1,9 +1,10 @@
-"""FastAPI service: loads the champion pipeline, caches in Redis (in-memory fallback), rate-limits, logs feedback."""
-import hashlib, json, logging, os, sys, time
+"""FastAPI service: loads the champion pipeline, caches in DynamoDB or Redis (in-memory fallback), rate-limits, logs feedback."""
+import hashlib, json, logging, os, secrets, sys, time
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ghrec.pipeline import Pipeline
@@ -62,16 +63,60 @@ class Store:
         return n + 1
 
 
+class DynamoStore:
+    """Same interface on a DynamoDB table (key `k`, TTL attribute `exp`): Lambda instances share no memory."""
+
+    def __init__(self, table: str):
+        import boto3  # only the deployed service needs the AWS SDK
+        self.t = boto3.resource("dynamodb").Table(table)
+
+    def get(self, k):
+        item = self.t.get_item(Key={"k": k}, ConsistentRead=True).get("Item")  # a revoked token must stop working at once
+        return item["v"] if item and item["exp"] > time.time() else None  # TTL deletion can lag by days
+
+    def set(self, k, v, ttl):
+        self.t.put_item(Item={"k": k, "v": v, "exp": int(time.time()) + ttl})
+
+    def delete(self, k):
+        self.t.delete_item(Key={"k": k})
+
+    def incr(self, k, ttl):
+        window = int(time.time()) // ttl  # one item per window, because an expired item may still exist
+        return int(self.t.update_item(
+            Key={"k": f"{k}:{window}"}, UpdateExpression="ADD n :one SET #e = :exp",
+            ExpressionAttributeNames={"#e": "exp"}, ExpressionAttributeValues={":one": 1, ":exp": (window + 2) * ttl},
+            ReturnValues="UPDATED_NEW")["Attributes"]["n"])
+
+
+def load_secrets():
+    """APP_SECRET_ID names a Secrets Manager JSON object (JWT_SECRET, SUB_SALT, GITHUB_*), so no secret sits in Terraform state."""
+    if sid := os.environ.get("APP_SECRET_ID"):
+        import boto3
+        os.environ.update(json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=sid)["SecretString"]))
+
+
 @asynccontextmanager
 async def lifespan(app):
+    load_secrets()
     auth.secret()  # fail at startup, not on the first request, if JWT_SECRET is missing
     app.state.pipe = Pipeline.load(os.environ.get("MODEL_PATH", "artifacts/champion.pkl"))
-    app.state.store = Store()
+    table = os.environ.get("DYNAMODB_TABLE")
+    app.state.store = DynamoStore(table) if table else Store()
     yield
 
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(auth.router)
+
+
+@app.middleware("http")
+async def only_via_cdn(request: Request, call_next):
+    """With ORIGIN_SECRET set, only the CDN (which adds the header) gets in; auth.ip relies on this. /health is the readiness probe."""
+    want = os.environ.get("ORIGIN_SECRET")
+    if want and request.url.path != "/health" and not secrets.compare_digest(
+            request.headers.get("x-origin-secret", "").encode("latin-1"), want.encode()):
+        return JSONResponse({"detail": "forbidden"}, 403)
+    return await call_next(request)
 
 
 class RecReq(BaseModel):
