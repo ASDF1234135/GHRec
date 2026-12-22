@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from .data import SPANS, clean, prepare, snapshot_version, split, synthetic
+from .data import SPANS, clean, drop_spam, prepare, snapshot_version, split, synthetic
 from .eval import _ci, evaluate
 from .gate import GATED_SEGMENTS, gate
 from .pipeline import Pipeline
@@ -16,6 +16,8 @@ from .pipeline import Pipeline
 def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None = None,
         spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None,
         models_uri: str | None = None) -> dict:
+    if meta is not None:
+        df = drop_spam(df, meta)
     df = clean(df, *k, cutoff=T - timedelta(days=spans[3]))
     df = df.sort("user", "repo")  # clean() leaves group_by order, which varies per run and changes group and row order downstream
     version = snapshot_version(df, T)

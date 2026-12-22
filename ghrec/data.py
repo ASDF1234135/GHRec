@@ -17,6 +17,26 @@ def _kcore(df: pl.DataFrame, k_user: int, k_repo: int) -> pl.DataFrame:
             return df
 
 
+# Topics such as "photoshop-download", "download-maya", "maya-2026". Checked by hand on 2026-12 data: no real star-only repo matched.
+BAIT = r"-20\d\d$|-download(-|$)|^download-|-crack|-(keygen|activated)$|activator$"
+
+
+def drop_spam(df: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
+    """Remove fake repos and the accounts that promote them. Fake = GitHub no longer has it (a null row in the latest fetch: deleted,
+    taken down or private, a dead link in any case), or a bait topic (see BAIT) on a repo that only ever
+    got stars (real downloaders like aria2 also get issues and forks). An account goes when at least 2, and at least half, of its
+    repos with metadata are fake. On 2026-12 data: 22% of the model's repos, mostly "<commercial software>-desktop"."""
+    latest = meta.sort("fetched_at").unique("repo", keep="last")
+    bait = latest.filter(pl.col("topics").list.eval(pl.element().str.contains(BAIT)).list.any())
+    star_only = df.group_by("repo").agg((pl.col("type") == "WatchEvent").all().alias("s")).filter("s")
+    fake = pl.concat([latest.filter(pl.col("created_at").is_null()).select("repo"),
+                      bait.join(star_only, on="repo", how="semi").select("repo")]).unique()
+    known = df.select("user", "repo").unique().join(latest.select("repo"), on="repo", how="semi")
+    n = known.group_by("user").len("known").join(known.join(fake, on="repo", how="semi").group_by("user").len("fake"), on="user")
+    farm = n.filter((pl.col("fake") >= 2) & (pl.col("fake") * 2 >= pl.col("known")))
+    return df.join(fake, on="repo", how="anti").join(farm, on="user", how="anti")
+
+
 def clean(df: pl.DataFrame, k_user=5, k_repo=10, cutoff: datetime | None = None) -> pl.DataFrame:
     """cutoff = start of the test segment: k-core is computed on earlier rows only, so test-period activity
     never decides who survives. Later rows are kept only for users and repos that survive (known to the model)."""
