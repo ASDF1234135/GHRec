@@ -65,7 +65,8 @@ resource "aws_cloudfront_origin_access_control" "web" {
 resource "aws_cloudfront_function" "strip_api" {
   name    = "${var.prefix}-strip-api"
   runtime = "cloudfront-js-2.0"
-  code    = <<-JS
+  # LF whatever the checkout uses, else an apply from Windows and a plan on CI never agree
+  code = replace(<<-JS
     function handler(event) {
       var request = event.request;
       request.uri = request.uri.replace(/^\/api/, "");
@@ -73,6 +74,7 @@ resource "aws_cloudfront_function" "strip_api" {
       return request;
     }
   JS
+  , "\r\n", "\n")
 }
 
 # No custom_error_response on purpose: it applies to the whole distribution and would rewrite the API's 403/404.
