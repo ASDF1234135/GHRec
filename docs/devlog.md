@@ -2,6 +2,41 @@
 
 最新的紀錄放最上面。
 
+## 2026-12-22：API、前端、每週重訓、監控上線
+
+### 決定
+
+- **API 用 Lambda + DynamoDB，不用 Fargate + Redis**：閒置幾乎不收費；代價是冷啟動。**不架 MLflow 伺服器**，重訓報告存 S3。
+- **每週重訓在 GitHub Actions 跑**，不另建 ECS 任務。
+- **分群 gate 改為「退步超過 2% 且統計顯著」才擋**：新使用者分群只有 105 人，2% 小於雜訊（差 -0.003，95% 區間 -0.066 到 +0.056）。代價是小分群要退步很多才會被擋。
+
+### 結果
+
+- 網站：prod `https://d1cvd4d99v4xys.cloudfront.net`，dev `https://dlaci3rh2nima.cloudfront.net`。
+- 模型 `61fc9039cfad`（T=12-21，k-core 2/3，ALS 200）：NDCG@10 0.1094，舊 champion 0.0874，ItemKNN 0.0968（差 0.0126，95% 區間 0.003 到 0.022）。不改規則也會過 gate。三種設定在同一個測試週挑最好的，數字略為樂觀。
+- dev 每日任務（含監控）實跑成功。prod 每秒 1 次、1 分鐘的壓測（從本機量，含網路）：p50 95 ms、p99 211 ms、零錯誤，**未達 p99 < 200 ms**；只有 63 個請求。
+
+### 已知問題
+
+- **單用 ALS（0.1191）顯著勝過完整管線（0.1094）**，差 0.0098，95% 區間 0.002 到 0.018：精排目前是扣分的。
+- 推薦結果會出現疑似散布盜版軟體的 repo（例如名稱帶商業軟體名的 `*-desktop`），資料清理沒有過濾這類帳號。
+- `/trending?language=` 仍回 503：只採用切點前 21 天的中繼資料，而抓取是 12 月中才開始。
+- 冷啟動約 5 秒，換映像後第一次 20 到 35 秒。帳號的 Lambda 並行上限是 10，dev 與 prod 共用。
+
+### 踩到的坑
+
+- Lambda 不接受帶 provenance 的映像，`docker build` 要加 `--provenance=false`。
+- SNS 政策有多個 statement 時，每個都要有唯一的 `Sid`。
+- 從 Windows 套用時 heredoc 會帶 CRLF，CI 的 plan 會一直有差異；CloudFront 函式已在模組內統一成 LF。
+
+### 待辦
+
+1. 建 GitHub OAuth App，把 id 與 secret 加進 `ghrec-prod/app`，實測登入。
+2. 手動跑一次 `retrain`，並開啟「Allow GitHub Actions to create and approve pull requests」。
+3. 查精排為何輸給 ALS；過濾可疑 repo。
+4. 申請提高 Lambda 並行上限。
+5. 未做：雙塔、LightGCN、`mmr_diversity`／`exploration` 重排、canary、dashboard。
+
 ## 2026-12-21：GPU 配額確認、預算分環境
 
 - 12-21 03:00 UTC 的 prod 排程成功（擷取 12-20 共 58,411 筆，特徵表 `asof=2026-12-21`），沒有告警。
