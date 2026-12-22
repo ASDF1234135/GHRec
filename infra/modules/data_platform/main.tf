@@ -157,6 +157,11 @@ resource "aws_ecs_task_definition" "daily" {
     size_in_gib = 30
   }
 
+  # register the new revision first: if that fails, the schedule must still point at a live one
+  lifecycle {
+    create_before_destroy = true
+  }
+
   container_definitions = jsonencode([{
     name      = "daily"
     image     = var.image

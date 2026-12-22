@@ -175,6 +175,13 @@ resource "aws_iam_role_policy" "deploy" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["ecs:RegisterTaskDefinition", "ecs:DeregisterTaskDefinition"], Resource = "*" }, # no resource-level support
+      # the provider's default tags make every register a tagged one, which is denied without this
+      {
+        Effect    = "Allow"
+        Action    = "ecs:TagResource"
+        Resource  = "arn:aws:ecs:ap-southeast-2:${data.aws_caller_identity.me.account_id}:task-definition/ghrec-${each.key}-daily:*"
+        Condition = { StringEquals = { "ecs:CreateAction" = "RegisterTaskDefinition" } }
+      },
       {
         Effect   = "Allow"
         Action   = "scheduler:UpdateSchedule"
