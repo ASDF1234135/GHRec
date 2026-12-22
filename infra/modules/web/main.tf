@@ -1,7 +1,6 @@
-# Static hosting for web/ (spec: S3 + CloudFront, /api/* forwarded same-origin to the API). Not wired into dev/prod yet.
-# Upload web/dist to the bucket; give index.html "Cache-Control: no-cache" (assets/ are content-hashed and may be cached long).
-# The API behind this sees CloudFront's address: set FORWARDED_ALLOW_IPS (docs/api.md section 6), and set the GitHub OAuth
-# callback to https://<domain_name>/api/auth/github/callback.
+# Static hosting for web/ (spec: S3 + CloudFront, /api/* forwarded same-origin to the API).
+# cd.yml uploads web/dist: index.html with "Cache-Control: no-cache", assets/ (content-hashed) cached long.
+# GitHub OAuth callback: https://<domain_name>/api/auth/github/callback.
 terraform {
   required_providers {
     aws = { source = "hashicorp/aws", version = "~> 5.0" }
@@ -20,6 +19,12 @@ variable "api_origin_domain" {
     condition     = can(regex("^[A-Za-z0-9.-]+$", var.api_origin_domain))
     error_message = "api_origin_domain must be a bare host name such as api.example.com."
   }
+}
+
+variable "origin_secret" {
+  description = "Sent to the API as x-origin-secret, so the API can refuse requests that skip CloudFront"
+  type        = string
+  sensitive   = true
 }
 
 data "aws_caller_identity" "me" {}
@@ -64,6 +69,7 @@ resource "aws_cloudfront_function" "strip_api" {
     function handler(event) {
       var request = event.request;
       request.uri = request.uri.replace(/^\/api/, "");
+      request.headers["x-viewer-ip"] = { value: event.viewer.ip }; // overwrites whatever the client sent
       return request;
     }
   JS
@@ -86,6 +92,10 @@ resource "aws_cloudfront_distribution" "web" {
   origin {
     origin_id   = "api"
     domain_name = var.api_origin_domain
+    custom_header {
+      name  = "x-origin-secret"
+      value = var.origin_secret
+    }
     custom_origin_config {
       http_port              = 80
       https_port             = 443

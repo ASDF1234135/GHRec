@@ -123,3 +123,50 @@ c.post("/feedback", json={"event": "click", "request_id": "r1", "repo": "a/b"}).
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], env=env, capture_output=True, text=True, check=True).stdout
     event = json.loads(out)
     assert (event["event"], event["request_id"], event["repo"]) == ("click", "r1", "a/b") and event["sub"]
+
+
+class _Table:  # the four DynamoDB calls the store makes
+    def __init__(self):
+        self.d = {}
+
+    def get_item(self, Key, ConsistentRead):
+        return {"Item": self.d[Key["k"]]} if Key["k"] in self.d else {}
+
+    def put_item(self, Item):
+        self.d[Item["k"]] = Item
+
+    def delete_item(self, Key):
+        self.d.pop(Key["k"], None)
+
+    def update_item(self, Key, ExpressionAttributeValues, **_):
+        item = self.d.setdefault(Key["k"], {"n": 0})
+        item["n"] += ExpressionAttributeValues[":one"]
+        return {"Attributes": {"n": item["n"]}}
+
+
+def test_dynamo_store(monkeypatch):
+    import service.app as m
+    now = [1_000_000.0]
+    monkeypatch.setattr(m.time, "time", lambda: now[0])
+    s = object.__new__(m.DynamoStore)
+    s.t = _Table()
+    s.set("a", "1", 10)
+    assert s.get("a") == "1" and s.get("missing") is None
+    assert [s.incr("c", 60), s.incr("c", 60)] == [1, 2]
+    now[0] += 60
+    assert s.get("a") is None  # expired although DynamoDB has not deleted it
+    assert s.incr("c", 60) == 1  # new window
+    s.set("a", "2", 10); s.delete("a")
+    assert s.get("a") is None
+
+
+def test_only_the_cdn_gets_in_and_names_the_viewer(client, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT", "1")
+    viewer = lambda ip, secret="s": {"x-origin-secret": secret, "x-viewer-ip": ip}
+    with client(build()) as c:
+        # not behind a CDN: the header is only a claim, so it must not dodge the limit
+        assert [c.get("/trending", headers={"x-viewer-ip": ip}).status_code for ip in ("1.1.1.1", "2.2.2.2")] == [200, 429]
+        monkeypatch.setenv("ORIGIN_SECRET", "s")
+        assert c.get("/trending").status_code == c.get("/trending", headers=viewer("3.3.3.3", "x")).status_code == 403
+        assert c.get("/health").status_code == 200
+        assert [c.get("/trending", headers=viewer(ip)).status_code for ip in ("1.1.1.1", "1.1.1.1", "2.2.2.2")] == [200, 429, 200]

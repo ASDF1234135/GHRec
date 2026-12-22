@@ -266,11 +266,13 @@ POST /recommend（重試一次）
 | 環境變數 | 狀態 | 說明 |
 | --- | --- | --- |
 | `MODEL_PATH` | 已有 | 預設 `artifacts/champion.pkl` |
-| `REDIS_URL` | 已有 | 未設定時退回行程內字典（僅單一副本或開發） |
+| `DYNAMODB_TABLE` | 部署環境使用 | 快取、限流與 star 清單的資料表；本文提到的 Redis 在部署環境都是它 |
+| `REDIS_URL` | 已有 | 自架時的替代。兩者都未設定時退回行程內字典（僅單一副本或開發） |
 | `RATE_LIMIT` | 已有 | 每分鐘次數，預設 60 |
 | `JWT_SECRET` | 新增，**必填** | 簽章金鑰，放密鑰服務；未設定時服務啟動即失敗；輪替會使所有 session 失效 |
 | `SUB_SALT` | 新增，選填 | 回饋事件中 `sub` 雜湊的鹽；未設定時用 `JWT_SECRET`（輪替金鑰會讓雜湊改變，正式環境請另設） |
-| `FORWARDED_ALLOW_IPS` | 新增（uvicorn 內建），**上線必設** | 代理（CDN/LB）的位址。後端以 `request.client.host` 做 IP 限流；在代理後不設的話所有使用者共用同一個 IP，`/auth/session`（每次載入頁面都呼叫）一分鐘 60 次就會讓全站 429。Dockerfile 的 uvicorn 預設只信任 127.0.0.1 |
+| `ORIGIN_SECRET` | 在 CDN 後**必設** | 設定後只接受帶 `x-origin-secret` 的請求（CloudFront 會加上），其餘回 403，`/health` 除外；IP 限流改用 CloudFront 寫入的 `x-viewer-ip`。不設的話所有使用者共用同一個 IP，全站很快就 429。由 Terraform 產生 |
+| `APP_SECRET_ID` | 選填 | Secrets Manager 中的 JSON（`JWT_SECRET`、`SUB_SALT`、`GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET`），啟動時載入為環境變數 |
 | `COOKIE_SECURE` | 新增，選填 | 設為 `0` 才關閉 cookie 的 `Secure`，僅限本機 http 開發 |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 新增 | dev 與 prod 各一個 OAuth App |
 | `GITHUB_REDIRECT_URI` | 新增 | callback 的完整 URL，需與 OAuth App 設定一致 |

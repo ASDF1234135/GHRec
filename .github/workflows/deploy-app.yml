@@ -1,0 +1,47 @@
+# Point the API at the image of this commit and upload the web files. The previous image comes back if the smoke test fails.
+name: deploy-app
+on:
+  workflow_call:
+    inputs:
+      env: { required: true, type: string }
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env }}
+    concurrency: deploy-app-${{ inputs.env }}
+    env:
+      FN: ghrec-${{ inputs.env }}-api
+      ACCOUNT: "643356384256"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - working-directory: web
+        run: npm ci && npm run build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::643356384256:role/ghrec-deploy-${{ inputs.env }}
+          aws-region: ap-southeast-2
+      - id: api
+        run: |
+          echo "previous=$(aws lambda get-function --function-name $FN --query Code.ImageUri --output text)" >> "$GITHUB_OUTPUT"
+          aws lambda update-function-code --function-name $FN --image-uri $ACCOUNT.dkr.ecr.ap-southeast-2.amazonaws.com/ghrec-${{ inputs.env }}:${GITHUB_SHA::7} --query LastUpdateStatus
+          aws lambda wait function-updated-v2 --function-name $FN
+      - name: smoke test
+        run: |
+          site=https://$(aws cloudfront list-distributions --query "DistributionList.Items[?Comment=='ghrec-${{ inputs.env }}-web'].DomainName" --output text)
+          want=$(jq -r .version deploy/production.json)
+          got=$(curl -fsS --retry 5 --retry-all-errors --max-time 60 $site/api/health | jq -r .version)
+          [ "$got" = "$want" ] || { echo "::error::API serves model $got, expected $want"; exit 1; }
+          curl -fsS --max-time 60 "$site/api/trending?k=3" | jq -e '.items | length > 0'
+          echo "$site serves model $got" >> "$GITHUB_STEP_SUMMARY"
+      - if: failure() && steps.api.outputs.previous != ''
+        run: aws lambda update-function-code --function-name $FN --image-uri ${{ steps.api.outputs.previous }} --query LastUpdateStatus
+      # assets first: index.html must never point at files that are not there yet
+      - run: |
+          bucket=s3://ghrec-${{ inputs.env }}-web-$ACCOUNT
+          aws s3 cp web/dist $bucket --recursive --exclude index.html --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp web/dist/index.html $bucket/index.html --cache-control no-cache

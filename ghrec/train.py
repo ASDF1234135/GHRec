@@ -4,16 +4,18 @@ import argparse, json, os, sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from .data import SPANS, clean, prepare, snapshot_version, split, synthetic
-from .eval import evaluate
-from .gate import gate
+from .eval import _ci, evaluate
+from .gate import GATED_SEGMENTS, gate
 from .pipeline import Pipeline
 
 
 def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None = None,
-        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None) -> dict:
+        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None,
+        models_uri: str | None = None) -> dict:
     df = clean(df, *k, cutoff=T - timedelta(days=spans[3]))
     df = df.sort("user", "repo")  # clean() leaves group_by order, which varies per run and changes group and row order downstream
     version = snapshot_version(df, T)
@@ -34,17 +36,23 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
     chal.refit(hist)  # ranker learned on retr->rank; serve with everything before the test week
     # segment labels only, not model features, so the latest fetched language is fine
     lang = None if meta is None else dict(meta.sort("fetched_at").select("repo", "language").iter_rows())
-    m = evaluate(chal, hist, seg["test"], lang)
+    mu, cu = {}, {}  # segment NDCG per user
+    m = evaluate(chal, hist, seg["test"], lang, mu)
     champ_path, cm = artifacts / "champion.pkl", None
     if champ_path.exists():
-        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"], lang)
+        cm = evaluate(Pipeline.load(champ_path), hist, seg["test"], lang, cu)
+        for s in GATED_SEGMENTS:
+            lo, hi = _ci(np.array(mu[s]) - np.array(cu[s]))
+            m |= {f"{s}_minus_champion_lo": lo, f"{s}_minus_champion_hi": hi}
     ok, why = gate(m, cm)
     if ok:
         artifacts.mkdir(parents=True, exist_ok=True)
         chal.save(champ_path)
         if prod_json:
             prod_json.parent.mkdir(parents=True, exist_ok=True)
-            prod_json.write_text(json.dumps({"snapshot": T.date().isoformat(), "model": str(champ_path), "metrics": m}, indent=2))
+            v = Pipeline.load(champ_path).version
+            model = f"{models_uri}/{v}/champion.pkl" if models_uri else str(champ_path)
+            prod_json.write_text(json.dumps({"version": v, "snapshot": T.date().isoformat(), "model": model, "metrics": m}, indent=2) + "\n")
     res = {"snapshot": version, "n_repos": len(repos), "rows": {n: p.height for n, p in seg.items()}, "promoted": ok, "reason": why, "challenger": m, "champion": cm}
     if os.environ.get("MLFLOW_TRACKING_URI"):
         _log_mlflow(res, T, spans, k, meta is not None, champ_path if ok else None)
@@ -77,6 +85,7 @@ if __name__ == "__main__":
     ap.add_argument("--k", default="5,10", help="k-core: min user, min repo interactions")
     ap.add_argument("--no-meta", action="store_true", help="ignore repo_meta.parquet (for A/B comparison)")
     ap.add_argument("--als", type=int, default=0, help="ALS candidate quota (0 = off)")
+    ap.add_argument("--models-uri", help="where the caller uploads a promoted model; production.json then points to <uri>/<version>/champion.pkl")
     a = ap.parse_args()
     T = datetime.fromisoformat(a.T)
     mp = Path(a.root) / "repo_meta/repo_meta.parquet"
@@ -84,5 +93,5 @@ if __name__ == "__main__":
     df = synthetic(T) if a.synthetic else pl.read_parquet(f"{a.root}/raw_events/date=*/events.parquet")
     res = run(df, T, Path(a.artifacts), Path("deploy/production.json"), tuple(map(int, a.spans.split(","))),
               tuple(map(int, a.k.split(","))), Path("snapshots"), meta,
-              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})})
+              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})}, a.models_uri)
     print(json.dumps(res, indent=2))

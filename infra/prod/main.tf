@@ -7,7 +7,8 @@ terraform {
     use_lockfile = true
   }
   required_providers {
-    aws = { source = "hashicorp/aws", version = "~> 5.0" }
+    aws    = { source = "hashicorp/aws", version = "~> 5.0" }
+    random = { source = "hashicorp/random", version = "~> 3.0" }
   }
 }
 
@@ -16,6 +17,10 @@ variable "region" {
 }
 
 variable "image" {
+  type = string
+}
+
+variable "api_image" {
   type = string
 }
 
@@ -50,11 +55,30 @@ module "data_platform" {
   daily_schedule_enabled = true
 }
 
+module "api" {
+  source           = "../modules/api"
+  prefix           = "ghrec-prod"
+  image            = var.api_image
+  public_domain    = module.web.domain_name
+  alerts_topic_arn = module.data_platform.alerts_topic_arn
+}
+
+module "web" {
+  source            = "../modules/web"
+  prefix            = "ghrec-prod"
+  api_origin_domain = module.api.origin_domain
+  origin_secret     = module.api.origin_secret
+}
+
 module "mlflow" {
   count  = var.enable_mlflow ? 1 : 0
   source = "../modules/mlflow"
   prefix = "ghrec-prod"
   image  = var.mlflow_image
+}
+
+output "site_url" {
+  value = "https://${module.web.domain_name}"
 }
 
 output "data_bucket" {
