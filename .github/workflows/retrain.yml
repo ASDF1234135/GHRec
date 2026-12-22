@@ -1,0 +1,68 @@
+# Weekly retrain: train a challenger on the prod data and gate it against the current champion. A pass uploads the model and opens a
+# PR updating deploy/production.json; a gate rejection keeps the champion and is still a successful run.
+# Models are pickles, and loading one runs any code inside it. So the champion is only ever loaded from models/ in our own private
+# bucket (written by our own AWS roles only), and only if its content hash matches the version in the reviewed production.json.
+# Needs the repo setting Actions > General > "Allow GitHub Actions to create and approve pull requests", else the last step fails.
+# PRs opened with GITHUB_TOKEN do not trigger CI: close and reopen the PR by hand to run the checks.
+name: retrain
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, after the daily data job (03:00 UTC)
+  workflow_dispatch: # main only: the role does not trust other branches
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+concurrency: retrain
+env:
+  BUCKET: s3://ghrec-prod-data-643356384256
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55 # the AWS credentials last one hour
+    steps:
+      - run: echo "T=$(date -u +%F)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e .
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::643356384256:role/ghrec-ci-train
+          aws-region: ap-southeast-2
+      - name: Fetch data and champion
+        run: |
+          aws s3 sync --only-show-errors "$BUCKET/raw_events" data/raw_events
+          aws s3 sync --only-show-errors "$BUCKET/repo_meta" data/repo_meta
+          model=$(jq -r .model deploy/production.json)
+          version=$(jq -r .version deploy/production.json)
+          case "$model" in
+            "$BUCKET/models/$version/champion.pkl")
+              aws s3 cp --only-show-errors "$model" artifacts/champion.pkl
+              [ "$(sha1sum artifacts/champion.pkl | cut -c1-12)" = "$version" ] || { echo "::error::$model does not match its version"; exit 1; } ;;
+            s3://*) echo "::error::refusing to load $model: not the expected path in our bucket"; exit 1 ;;
+            *) echo "::warning::production.json has no remote champion ($model), training without one" ;;
+          esac
+      # k-core 2,3: the default 5,10 leaves no data at the current event volume
+      - run: python -m ghrec.train --T "$T" --k 2,3 --models-uri "$BUCKET/models" > report.json
+      - name: Upload the report
+        if: ${{ !cancelled() }}
+        run: |
+          [ -s report.json ] || echo "{\"error\": \"no result, see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID\"}" > report.json
+          { echo "### retrain $T"; echo '```json'; cat report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          aws s3 cp --only-show-errors report.json "$BUCKET/reports/retrain/$T.json"
+      - name: Upload the model and open a PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          promoted=$(jq -r .promoted report.json)
+          [ "$promoted" = true ] || { echo "champion kept: $(jq -r .reason report.json)"; exit 0; }
+          version=$(jq -r .version deploy/production.json)
+          aws s3 cp --only-show-errors artifacts/champion.pkl "$(jq -r .model deploy/production.json)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "retrain/$version"
+          git commit -m "deploy: promote model $version (snapshot $T)" deploy/production.json
+          git push origin "retrain/$version"
+          gh pr create --base main --head "retrain/$version" --title "deploy: promote model $version (snapshot $T)" \
+            --body "Passed the gate. Report: \`$BUCKET/reports/retrain/$T.json\`, run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. CI does not start by itself on this PR: close and reopen it."

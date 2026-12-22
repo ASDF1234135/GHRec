@@ -13,7 +13,8 @@ from .pipeline import Pipeline
 
 
 def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None = None,
-        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None) -> dict:
+        spans=SPANS, k=(5, 10), snapshots: Path | None = None, meta: pl.DataFrame | None = None, quotas: dict | None = None,
+        models_uri: str | None = None) -> dict:
     df = clean(df, *k, cutoff=T - timedelta(days=spans[3]))
     df = df.sort("user", "repo")  # clean() leaves group_by order, which varies per run and changes group and row order downstream
     version = snapshot_version(df, T)
@@ -44,7 +45,9 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
         chal.save(champ_path)
         if prod_json:
             prod_json.parent.mkdir(parents=True, exist_ok=True)
-            prod_json.write_text(json.dumps({"snapshot": T.date().isoformat(), "model": str(champ_path), "metrics": m}, indent=2))
+            v = Pipeline.load(champ_path).version
+            model = f"{models_uri}/{v}/champion.pkl" if models_uri else str(champ_path)
+            prod_json.write_text(json.dumps({"version": v, "snapshot": T.date().isoformat(), "model": model, "metrics": m}, indent=2) + "\n")
     res = {"snapshot": version, "n_repos": len(repos), "rows": {n: p.height for n, p in seg.items()}, "promoted": ok, "reason": why, "challenger": m, "champion": cm}
     if os.environ.get("MLFLOW_TRACKING_URI"):
         _log_mlflow(res, T, spans, k, meta is not None, champ_path if ok else None)
@@ -77,6 +80,7 @@ if __name__ == "__main__":
     ap.add_argument("--k", default="5,10", help="k-core: min user, min repo interactions")
     ap.add_argument("--no-meta", action="store_true", help="ignore repo_meta.parquet (for A/B comparison)")
     ap.add_argument("--als", type=int, default=0, help="ALS candidate quota (0 = off)")
+    ap.add_argument("--models-uri", help="where the caller uploads a promoted model; production.json then points to <uri>/<version>/champion.pkl")
     a = ap.parse_args()
     T = datetime.fromisoformat(a.T)
     mp = Path(a.root) / "repo_meta/repo_meta.parquet"
@@ -84,5 +88,5 @@ if __name__ == "__main__":
     df = synthetic(T) if a.synthetic else pl.read_parquet(f"{a.root}/raw_events/date=*/events.parquet")
     res = run(df, T, Path(a.artifacts), Path("deploy/production.json"), tuple(map(int, a.spans.split(","))),
               tuple(map(int, a.k.split(","))), Path("snapshots"), meta,
-              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})})
+              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})}, a.models_uri)
     print(json.dumps(res, indent=2))
