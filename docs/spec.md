@@ -3,13 +3,13 @@
 > **這是一份活文件。** 可隨實作調整；改變決策時，先更新下面的「目前與本文的差異」，穩定後再併入內文。
 > 原文中的兩張圖（服務架構、八週路線圖）匯出時沒有帶出。
 
-## 目前與本文的差異（2026-12-21）
+## 目前與本文的差異（2026-12-22）
 
 內文已依本表更新過明顯過時的部分；「本文」欄指原始設計（2026-11-04）。
 
 | 主題 | 本文 | 實際 |
 | --- | --- | --- |
-| 雲端 | GCP（附 Azure 對照） | AWS 雪梨 `ap-southeast-2`（帳號指定的唯一區域），Terraform 在 `infra/`；dev 與 prod 資料平台已部署（prod 每日排程啟用，dev 關閉），API、前端、重訓、監控尚未部署 |
+| 雲端 | GCP（附 Azure 對照） | AWS 雪梨 `ap-southeast-2`（帳號指定的唯一區域），Terraform 在 `infra/`；dev 與 prod 的資料平台（prod 每日排程啟用，dev 關閉）、API、前端、監控已部署；重訓在 GitHub Actions |
 | 訓練資料與事件回饋 | 事件回饋為必做，曝光與點擊供下一輪訓練 | **訓練資料只來自 GitHub**（GH Archive 事件與 GraphQL 的 repo 中繼資料），本專案使用者互動不納入；`/feedback` 只寫日誌（2026-12-20 決定） |
 | 儲存與排程 | GCS、Cloud Run Jobs、Cloud Scheduler、BigQuery、Pub/Sub | S3、ECS Fargate、EventBridge Scheduler；沒有資料倉儲與事件佇列 |
 | 環境 | dev、prod 兩個專案 | 同一個 AWS 帳號，以 `ghrec-dev`、`ghrec-prod` 前綴區分（軟隔離） |
@@ -17,12 +17,13 @@
 | 密鑰與告警 | Secret Manager、Cloud Monitoring | Secrets Manager、SNS 與預算通知 |
 | GPU | 第一天申請 Vertex AI 配額 | 已有配額（2026-12-21 確認）：SageMaker `ml.g5.xlarge` 訓練隨需與 Spot 各 1；EC2 G/VT、P 為 0 |
 | 重訓 | 雲端每週自動重訓與晉升 | GitHub Actions 每週排程（`retrain.yml`），資料與模型放 prod S3；workflow 與角色已寫，尚未 apply 與實跑。`deploy/production.json` 仍是 12-15 的舊紀錄 |
-| CI/CD | `production.json` 觸發建置與 canary | PR 上 `terraform plan`、merge 後建映像、換映像標籤自動部署（dev 直接、prod 要核准）；結構性變更手動 `terraform apply`。沒有 canary |
+| CI/CD | `production.json` 觸發建置與 canary | PR 上 `terraform plan`、merge 後建映像、`production.json`、服務或前端變更後自動部署並做冒煙測試，失敗換回舊映像（dev 直接、prod 要核准）；結構性變更手動 `terraform apply`。沒有 canary |
 | Repo 結構 | `pipelines/`、`training/`、`configs/` | 扁平的 `ghrec/` 套件 |
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
-| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 已實作，預設關閉（`--als N`） |
+| 服務執行環境 | 容器服務（Cloud Run）+ Redis | Lambda（同一個映像，經 Lambda Web Adapter）+ HTTP API + CloudFront；快取、限流、star 清單放 DynamoDB。閒置後第一次請求約 5 秒。本文以下提到線上的 Redis，實際都是 DynamoDB；`REDIS_URL` 仍可用於自架 |
+| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 由 `--als N` 開啟，每週重訓用 200 |
 | 重排 | 四條規則 | 只有 `owner_dedup`；看過的 repo 在召回時排除 |
-| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10、新使用者與新 repo 分群相對 champion 退步不超過 2% |
+| Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10、新使用者與新 repo 分群相對 champion 不得有超過 2% 且統計顯著的退步 |
 | 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**已實作於 `service/auth.py` 與 `web/`；GitHub OAuth 尚未用真的 OAuth App 驗證** |
 
 Nov 4, 2026 · @William
@@ -51,7 +52,7 @@ Nov 4, 2026 · @William
 
 ## 關鍵設計決策
 
-所有元件以無伺服器服務為主，不跑時不收費；需要持續運作的只有 API 與 Redis。
+所有元件以無伺服器服務為主，不跑時不收費；沒有需要持續運作的元件。
 
 | 決策 | 選擇 | 理由 | 替代方案 |
 | --- | --- | --- | --- |
@@ -175,7 +176,7 @@ pipeline:
 | 趨勢 | 新使用者、時效性（近 7 天加權互動量） | CPU |
 | 同擁有者 | 歷史中 repo 擁有者的其他 repo | CPU |
 | ItemKNN（共同 star） | 強 baseline | CPU |
-| ALS（預設關閉） | 經典協同過濾 | CPU |
+| ALS | 經典協同過濾 | CPU |
 | LightGCN（未實作） | 圖協同過濾，百萬規模採鄰居抽樣 | GPU |
 | 雙塔（未實作） | 冷啟動主力：語言、topics、README 向量；in-batch negatives + logQ 修正 | GPU |
 
@@ -237,7 +238,7 @@ pipeline:
 
 | 類型 | 條件 |
 | --- | --- |
-| 硬性門檻 | 已實作：p99 ≤ 200 ms、端到端 NDCG@10 高於 ItemKNN。新使用者與新 repo 分群相對 champion 退步不超過 2%（任一方少於 30 人則略過）。未實作：記憶體上限、訓練成本預算 |
+| 硬性門檻 | 已實作：p99 ≤ 200 ms、端到端 NDCG@10 高於 ItemKNN。新使用者與新 repo 分群相對 champion 退步超過 2%，且逐使用者配對差值的 95% 區間整段低於 0 時擋下（任一方少於 30 人則略過；約 100 人的分群要退步很多才會顯著）。未實作：記憶體上限、訓練成本預算 |
 | 主目標 | 端到端 NDCG@10 高於 champion（同一快照） |
 | 報告用 | 覆蓋率、多樣性、各階段指標、訓練 GPU 小時 |
 
@@ -263,14 +264,14 @@ pipeline:
 **CI/CD（GitHub Actions）**
 
 - CI（`ci.yml`，每次 push、PR）：pytest、以假資料冒煙跑訓練 → 評估 → gate、`terraform fmt` 與 `validate`。ruff 與映像建置未納入
-- Plan 與建映像（`cd.yml`）：PR 動到 `infra/` 時對 dev、prod、ci 做唯讀 plan；`main` 上程式變更時建映像推到兩個 ECR（此 job 尚未實際觸發過）
+- Plan 與建映像（`cd.yml`）：PR 動到 `infra/` 時對 dev、prod、ci 做唯讀 plan；`main` 上程式變更時下載 `production.json` 指定的模型（核對雜湊）、建映像推到兩個 ECR，再由 `deploy-app.yml` 換上 API 映像、上傳前端、冒煙測試；失敗時換回舊映像
 - 部署（`deploy.yml`）：改 `infra/{dev,prod}/image.auto.tfvars` 的 PR merge 後，先 dev 再 prod（prod 要核准）；只允許任務定義與排程的變更。dev 已實測，prod 核准流程尚未走過
 - 登入用 GitHub OIDC 角色，不存金鑰
-- 未實作：依 `production.json` 下載產物建置 API 映像、canary、冒煙測試
+- 未實作：canary
 
 ## 線上服務
 
-（`service/` 已有程式與測試，尚未部署。）單一 FastAPI 服務在同一程序內跑完召回、精排、重排；離線能預算的全部預算好，線上只做查表、向量搜尋、特徵組裝與 LightGBM 預測。
+單一 FastAPI 服務在同一程序內跑完召回、精排、重排；離線能預算的全部預算好，線上只做查表、向量搜尋、特徵組裝與 LightGBM 預測。
 
 **API**（欄位、狀態碼、流程等接口細節見 [api.md](api.md)）
 
@@ -320,7 +321,7 @@ pipeline:
 
 - Vite + React + TypeScript，單頁；不用路由，也不用狀態管理或請求函式庫，資料請求用原生 `fetch`
 - 畫面：輸入框加入喜歡的 repo（`owner/name`，可多個）→ 取得推薦；沒有輸入時顯示趨勢。每筆顯示 repo 名稱（連到 GitHub）、分數與來源管道
-- 部署（尚未部署）：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy。Terraform 在 `infra/modules/web`（尚未接進 dev／prod）
+- 部署：`vite build` 的靜態檔放物件儲存（S3）+ CDN（CloudFront），CDN 將 `/api/*` 同源轉發給 API；本機開發用 Vite dev proxy。Terraform 在 `infra/modules/web`
 - 登入：標題列一個「以 GitHub 登入」按鈕（整頁導向 `/api/auth/github/login`，不是 popup），登入後顯示頭像（`github.com/<login>.png`）、login 與「已納入你最近 N 筆 star」，旁邊有登出按鈕；匿名時兩種模式的推薦畫面完全相同
 - 不做：自建登入表單與密碼、使用者設定頁、SSR、多語系
 
@@ -361,11 +362,11 @@ pipeline:
 
 | 對象 | TTL | 位置 |
 | --- | --- | --- |
-| 個人推薦結果 | 10 分鐘 | Redis（未設 `REDIS_URL` 時退回行程內記憶體） |
+| 個人推薦結果 | 10 分鐘 | DynamoDB（未設 `DYNAMODB_TABLE` 與 `REDIS_URL` 時退回行程內記憶體） |
 | 趨勢清單（每種語言一份） | 1 小時 | 同上 |
 | 相似 repo | 1 天 | 同上 |
 
-**產物載入**：服務啟動時讀 `MODEL_PATH` 的 pickle；`Dockerfile` 把 `artifacts/` 打包進 image，image 即版本。CI 建出的映像沒有 champion，只能跑資料任務。Redis 與承載 API 的 AWS 服務尚未部署。
+**產物載入**：服務啟動時讀 `MODEL_PATH` 的 pickle；`Dockerfile` 把 `artifacts/` 打包進 image，image 即版本。CI 依 `deploy/production.json` 把模型放進映像，回滾 = revert 該檔。
 
 ## 監控、壓測與線上實驗
 
@@ -406,7 +407,7 @@ pipeline:
 **環境與安全**
 
 - dev：原始事件只保留 2 週、排程關閉，用於基礎設施變更上線前的驗證
-- prod：完整資料與每日排程；對外 API 尚未部署
+- prod：完整資料與每日排程
 - 密鑰放 Secrets Manager（目前只有資料任務的 GitHub token；JWT 簽章金鑰、OAuth secret、資料庫連線待服務部署時加入）
 - 每個 job 與服務使用最小權限的 IAM 角色
 - GitHub Actions 以 OIDC 角色登入，不存金鑰；部署角色沒有建立或修改 IAM 的權限
@@ -415,7 +416,7 @@ pipeline:
 
 | 容易持續收費 | 本專案的做法 |
 | --- | --- |
-| 託管 Redis 固定費用 | 小型 VM 自架 Redis，或按用量計費的託管 Redis |
+| 託管 Redis 固定費用 | 不使用 Redis，改用按請求計費的 DynamoDB |
 | 向量搜尋端點 | FAISS 打包進服務 image |
 | 託管編排服務 | EventBridge Scheduler + ECS Fargate |
 | Kubernetes | 不使用 |
@@ -448,7 +449,7 @@ pipeline:
 
 即使中途停下，完成的前幾個階段仍是可展示的完整成果。
 
-勾選代表 repo 或開發日誌可查證（2026-12-21）。「已部署」指已在 AWS 執行；「僅程式」指有程式（多半有測試）但未部署。
+勾選代表 repo 或開發日誌可查證（2026-12-22）。「已部署」指已在 AWS 執行；「僅程式」指有程式（多半有測試）但未部署。
 
 **階段 1：資料平台（第 1–2 週）**
 
@@ -459,27 +460,27 @@ pipeline:
 - [x] 回補最近 3 個月（prod 09-17 到 12-15，其中 29 天未過 QA，決定不補）
 - [x] Repo 補齊 job：GraphQL、快取、速率限制處理（已部署）
 - [x] 前處理、特徵表、快照，含時間點正確性測試（特徵表已部署；快照僅在本機訓練時產生）
-- [x] 實驗紀錄：不架 MLflow 伺服器，改存重訓報告到 S3（僅程式）
+- [x] 實驗紀錄：不架 MLflow 伺服器，改存重訓報告到 S3
 
 **階段 2：模型與評估（第 3–4 週）**
 
 - [ ] 統一介面與設定檔組裝
 - [x] 分階段評估與分群指標
-- [x] 趨勢、ItemKNN、ALS（僅程式，本機訓練；ALS 預設關閉）
+- [x] 趨勢、ItemKNN、ALS
 - [ ] 雙塔與 LightGCN（鄰居抽樣），SageMaker training job 與 checkpoint
-- [x] 精排訓練資料生成與 LightGBM LambdaMART（僅程式，本機訓練）
+- [x] 精排訓練資料生成與 LightGBM LambdaMART
 - [ ] 重排規則（只有 `owner_dedup` 與排除歷史 repo）
 - [ ] 比較報告：品質、延遲、訓練成本（開發日誌有品質與 p99，沒有訓練成本）
 
 **階段 3：線上服務（第 5–6 週）**
 
-- [x] FastAPI 三階段管線與產物載入（僅程式）
-- [x] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token（僅程式）
-- [x] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star（僅程式，只對模擬的 GitHub 測過）
-- [ ] `web/` React 前端、靜態部署與 `/api/*` 同源轉發（前端程式與測試已完成，CloudFront module 已寫、未接上、未部署）
-- [x] IP 與 session 限流、Redis 快取（僅程式；Redis 未部署）
-- [x] `/feedback` 寫日誌，不進訓練（僅程式；取代原本的 Pub/Sub → BigQuery）
-- [ ] CD：依 production.json 建置部署、canary（目前只有資料任務的 plan、建映像、換映像部署）
+- [x] FastAPI 三階段管線與產物載入（已部署）
+- [x] `/auth/session` 與 JWT 驗證（cookie、401 重取、限流）；`/recommend`、`/feedback` 改從 token 取 session；測試：過期、竄改、缺少 token（已部署）
+- [x] GitHub OAuth 登入：login、callback（`state` 驗證）、star 清單存 Redis 並併入推薦歷史、logout、`DELETE /me`；測試：`state` 不符被拒絕、callback 不留存 access token、登入後推薦使用 star（已部署，但要先建 OAuth App 才能用；只對模擬的 GitHub 測過）
+- [x] `web/` React 前端、靜態部署與 `/api/*` 同源轉發（已部署）
+- [x] IP 與 session 限流、結果快取（已部署，DynamoDB）
+- [x] `/feedback` 寫日誌，不進訓練（已部署；取代原本的 Pub/Sub → BigQuery）
+- [ ] CD：依 production.json 建置部署、canary（建置與部署已完成，沒有 canary）
 - [ ] 壓測基準、找瓶頸、逐項優化、紀錄表（k6 腳本已完成，尚未對部署的服務執行）
 
 **階段 4：MLOps 與營運（第 7–8 週）**

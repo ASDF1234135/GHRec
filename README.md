@@ -33,7 +33,17 @@ A model is promoted only if it beats ItemKNN alone and the current champion.
 Daily job (ECS Fargate, EventBridge Scheduler, 03:00 UTC): pull S3 → ingest yesterday → push S3 → enrich ≤5000 repos →
 features → push S3. A non-zero exit or a task that never starts publishes to the SNS alerts topic.
 
-## Deploying to AWS (nothing is applied automatically)
+## Service, models and monitoring
+
+- **API + web:** Lambda + DynamoDB behind CloudFront (`infra/modules/{api,web}`). A merge that touches `service/`, `ghrec/`, `web/` or
+  `deploy/production.json` builds the image and deploys dev, then prod after approval, with a smoke test and automatic rollback (`cd.yml`).
+- **Model:** `deploy/production.json` names the live model in S3. To roll back, revert that file.
+- **Weekly retrain:** `retrain.yml` trains, gates against the champion and opens a PR when the gate passes. Close and reopen that PR to run CI.
+- **Monitoring:** `ghrec/monitor.py` (daily), alarms by email. Load test: `loadtest/`.
+- **GitHub login:** create an OAuth App with callback `https://<site>/api/auth/github/callback`, then add `GITHUB_CLIENT_ID` and
+  `GITHUB_CLIENT_SECRET` to the existing JSON in the secret `<prefix>/app` (keep `JWT_SECRET` and `SUB_SALT`) and redeploy.
+
+## Deploying to AWS (infrastructure changes are applied by hand)
 
 Use a separate AWS account/profile for dev and prod. Per environment:
 
@@ -45,7 +55,9 @@ Use a separate AWS account/profile for dev and prod. Per environment:
 5. Run the task once by hand (`aws ecs run-task ...`), read the CloudWatch logs, then enable the schedule
    (`daily_schedule_enabled`).
 
-MLflow (optional) takes two applies, because the service needs an image and secrets that the first one creates:
+The API needs an image containing a model, and the `<prefix>/app` secret (see `infra/modules/api/main.tf`), before it can answer.
+
+MLflow (optional, not in use: retrain reports go to `reports/retrain/` in the data bucket) takes two applies, because the service needs an image and secrets that the first one creates:
 
 1. `terraform apply -var enable_mlflow=true ...` creates the ECR repo, the three `<prefix>/mlflow-*` secrets and the roles.
 2. Build `mlflow/Dockerfile`, push it to `mlflow_ecr_repository_url`, and set the secrets (Postgres URI, admin password,
@@ -67,4 +79,5 @@ payer (management) account activates the `env` cost allocation tag; then set `bu
 
 - Default VPC with public IPs for the job (no NAT cost); use a dedicated VPC before handling sensitive data.
 - S3 sync compares file size only and copies the whole bucket; fine for a few GB.
-- The API, CD with canary, monitoring and the weekly retrain job are later stages (not in the Terraform yet).
+- The account allows 10 concurrent Lambda executions, shared by dev and prod; request a quota increase before real traffic.
+- After an idle period the first request takes about 5 seconds (cold start). There is no canary, only dev first and rollback.
