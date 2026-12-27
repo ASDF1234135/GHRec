@@ -166,8 +166,8 @@ resource "aws_ecs_task_definition" "daily" {
     name      = "daily"
     image     = var.image
     essential = true
-    # pull data -> ingest yesterday -> push (so a later failure cannot lose the day) -> refresh repo metadata -> feature tables -> push data -> monitor (last, so its failure alerts but loses nothing). Any failure stops the chain.
-    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.enrich --root /data --limit 5000 && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.monitor --root /data"]
+    # pull data -> ingest yesterday -> push (so a later failure cannot lose the day) -> refresh repo metadata -> feature tables -> push data -> monitor (last, so its failure alerts but loses nothing). Any failure stops the chain, except enrich exit code 3 (no repo could be fetched): the rest still runs, then the task fails with 3 so the alert fires.
+    command = ["sh", "-c", "python -m ghrec.s3sync pull && python -m ghrec.ingest $(date -u -d yesterday +%F) --root /data && python -m ghrec.s3sync push && { python -m ghrec.enrich --root /data --limit 5000; rc=$?; [ $rc -eq 0 ] || [ $rc -eq 3 ]; } && python -m ghrec.features $(date -u +%F) --root /data && python -m ghrec.s3sync push && python -m ghrec.monitor --root /data && exit $rc"]
     environment = [
       { name = "DATA_BUCKET", value = aws_s3_bucket.data.bucket },
       { name = "DATA_ROOT", value = "/data" },
