@@ -32,6 +32,7 @@ A model is promoted only if it beats ItemKNN alone and the current champion.
 
 Daily job (ECS Fargate, EventBridge Scheduler, 03:00 UTC): pull S3 → ingest yesterday → push S3 → enrich ≤5000 repos →
 features → push S3. A non-zero exit or a task that never starts publishes to the SNS alerts topic.
+If enrich cannot fetch a single repo, the other steps still run and the task then exits 3; the GitHub error is in the task log.
 
 ## Service, models and monitoring
 

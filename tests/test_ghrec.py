@@ -1,4 +1,4 @@
-import configparser, gzip, json, os, shutil, subprocess
+import configparser, gzip, io, json, os, re, runpy, shutil, subprocess, sys, time, urllib.error, urllib.request
 from datetime import date
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,7 +15,7 @@ from ghrec.pipeline import Pipeline
 from ghrec.retrieval import Owner
 from ghrec import s3sync
 from ghrec.features import repo_features, user_features
-from ghrec.enrich import RateLimited, enrich
+from ghrec.enrich import RETRY_WAITS, RateLimited, enrich, post
 from ghrec.ingest import check, extract
 from ghrec.train import run
 
@@ -351,6 +351,75 @@ def test_enrich_resumes_after_rate_limit_and_refetches_stale(tmp_path):
     later = datetime.utcnow() + timedelta(days=8)
     assert enrich(repos, path, _fake_post([]), now=later)["fetched"] == 6  # past the 7-day TTL
     assert pl.read_parquet(path).height == 12  # history is appended, not overwritten
+
+
+def _github(monkeypatch, *answers):
+    """Fake GitHub: each request takes the next answer (an exception is raised); returns the list of sleeps."""
+    left, sleeps = list(answers), []
+
+    def urlopen(req, timeout):
+        a = left.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return io.BytesIO(json.dumps(a).encode())
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    return sleeps
+
+
+def _http(code, **headers):
+    return urllib.error.HTTPError("u", code, "err", {k.replace("_", "-"): v for k, v in headers.items()}, None)
+
+
+def test_enrich_post_retries_temporary_errors_and_logs_the_code(monkeypatch, capsys):
+    sleeps = _github(monkeypatch, _http(502), TimeoutError("slow"), {"data": 1})
+    assert post("q") == {"data": 1} and sleeps == list(RETRY_WAITS[:2])
+    out = capsys.readouterr().out
+    assert "HTTP 502" in out and "TimeoutError" in out
+    sleeps = _github(monkeypatch, *[_http(503)] * 4)
+    with pytest.raises(RateLimited, match="HTTP 503"):
+        post("q")
+    assert sleeps == list(RETRY_WAITS)
+
+
+def test_enrich_post_waits_only_for_a_short_rate_limit(monkeypatch):
+    sleeps = _github(monkeypatch, _http(403, Retry_After="30"), {"data": 1})
+    assert post("q") == {"data": 1} and sleeps == [30]
+    for e in (_http(403, X_RateLimit_Remaining="0"), _http(429, Retry_After="3000")):
+        sleeps = _github(monkeypatch, e)
+        with pytest.raises(RateLimited):
+            post("q")
+        assert not sleeps
+    _github(monkeypatch, _http(401))
+    with pytest.raises(urllib.error.HTTPError):  # a bad token is not temporary
+        post("q")
+
+
+@pytest.mark.filterwarnings("ignore:.*found in sys.modules")
+def test_enrich_exits_3_only_when_nothing_was_fetched(tmp_path, monkeypatch):
+    day = tmp_path / "raw_events/date=2026-11-01"
+    day.mkdir(parents=True)
+    pl.DataFrame({"repo": ["a/1"] * 3}).write_parquet(day / "events.parquet")
+    monkeypatch.setattr(sys, "argv", ["enrich", "--root", str(tmp_path)])
+    _github(monkeypatch, _http(403))
+    with pytest.raises(SystemExit) as e:
+        runpy.run_module("ghrec.enrich", run_name="__main__")
+    assert e.value.code == 3 and not (tmp_path / "repo_meta").exists()
+    _github(monkeypatch, _fake_post([])('r0: repository(owner: "a", name: "1")'))
+    runpy.run_module("ghrec.enrich", run_name="__main__")  # fetched: no exit
+    _github(monkeypatch)
+    runpy.run_module("ghrec.enrich", run_name="__main__")  # nothing due: no request, no exit
+
+
+@pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX shell")
+@pytest.mark.parametrize("rc, ran_monitor", [(0, True), (3, True), (1, False)])
+def test_daily_job_finishes_then_fails_when_nothing_was_enriched(rc, ran_monitor):
+    tf = (Path(__file__).parents[1] / "infra/modules/data_platform/main.tf").read_text(encoding="utf-8")
+    cmd = re.search(r'command = \["sh", "-c", "(.*)"\]', tf)[1]
+    stub = f'python() {{ echo "$2"; [ "$2" != ghrec.enrich ] || return {rc}; }}\n'
+    r = subprocess.run(["sh", "-c", stub + cmd], capture_output=True, text=True)
+    assert r.returncode == rc and ("ghrec.monitor" in r.stdout) == ran_monitor
 
 
 def test_pipeline_uses_metadata_features():

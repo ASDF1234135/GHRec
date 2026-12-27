@@ -1,9 +1,11 @@
 """Repo metadata enrichment via the GitHub GraphQL API.
 Usage: GITHUB_TOKEN=... python -m ghrec.enrich --root data [--min-events 3] [--limit 5000]
 Writes <root>/repo_meta/repo_meta.parquet as an append-only history (one row per fetch), so training can look up
-what was known at a past date. Repos fetched within 7 days are skipped; on a rate limit the job saves
-what it has and stops, so the next run resumes. Missing/deleted repos are cached as null rows (not refetched)."""
-import argparse, json, os, re, urllib.error, urllib.request
+what was known at a past date. Repos fetched within 7 days are skipped; on a rate limit, or a temporary error that
+outlasts the retries, the job saves what it has and stops, so the next run resumes. Missing/deleted repos are cached
+as null rows (not refetched). Exits with NOTHING_FETCHED if repos were due but none could be fetched."""
+import argparse, http.client, json, os, re, time, urllib.error, urllib.request
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,6 +14,8 @@ import polars as pl
 API = "https://api.github.com/graphql"
 NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")  # also keeps untrusted names out of the query text
 BATCH, TTL_DAYS = 50, 7
+RETRY_WAITS = (5, 15, 45)  # seconds before each retry of a temporary error
+NOTHING_FETCHED = 3  # exit code; the daily job (infra/modules/data_platform) finishes its other steps, then fails with it
 FIELDS = ('primaryLanguage { name } repositoryTopics(first: 10) { nodes { topic { name } } } description createdAt '
           'readme: object(expression: "HEAD:README.md") { ... on Blob { text } }')
 SCHEMA = {"repo": pl.String, "language": pl.String, "topics": pl.List(pl.String), "description": pl.String,
@@ -19,20 +23,30 @@ SCHEMA = {"repo": pl.String, "language": pl.String, "topics": pl.List(pl.String)
 
 
 class RateLimited(Exception):
-    pass
+    """GitHub is not answering for now: a rate limit, or a temporary error that outlasted the retries."""
 
 
 def post(query: str) -> dict:
     token = os.environ["GITHUB_TOKEN"]
     req = urllib.request.Request(API, json.dumps({"query": query}).encode(), {
         "Authorization": f"bearer {token}", "User-Agent": "ghrec-enrich", "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code in (403, 429, 502, 503):
-            raise RateLimited(str(e))
-        raise
+    for wait in (*RETRY_WAITS, None):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            after, left = e.headers.get("Retry-After"), e.headers.get("X-RateLimit-Remaining")
+            err = f"HTTP {e.code} {e.reason} (Retry-After: {after}, X-RateLimit-Remaining: {left})"
+            if e.code in (403, 429):  # the hourly limit outlasts any retry; only a short Retry-After is worth waiting for
+                wait = int(after) if wait and after and after.isdigit() and int(after) <= 60 else None
+            elif e.code not in (502, 503, 504):
+                raise
+        except (OSError, http.client.HTTPException) as e:  # timeout, DNS, dropped connection
+            err = repr(e)
+        print(f"GitHub request failed: {err}; " + ("giving up" if wait is None else f"retrying in {wait}s"), flush=True)
+        if wait is None:
+            raise RateLimited(err)
+        time.sleep(wait)
 
 
 def _fetch(chunk: list[str], post_fn, now) -> tuple[list[dict], int | None]:
@@ -47,6 +61,8 @@ def _fetch(chunk: list[str], post_fn, now) -> tuple[list[dict], int | None]:
         raise RuntimeError(f"GraphQL error: {errs}")
     # a null row means "gone" and drop_spam() removes the repo, so a temporary error must not produce one
     failed = {e["path"][0] for e in errs if e.get("path") and e.get("type") != "NOT_FOUND"}
+    if failed:
+        print(f"{len(failed)} repos had temporary errors: {dict(Counter(e.get('type') for e in errs if e.get('type') != 'NOT_FOUND'))}")
     rows = []
     for j, repo in enumerate(chunk):
         n = data.get(f"r{j}")  # None = deleted/private repo (NOT_FOUND)
@@ -86,8 +102,8 @@ def enrich(repos: list[str], path: Path, post_fn=post, now: datetime | None = No
             done += len(rows)
             if remaining is not None and remaining < batch:
                 break
-    except RateLimited:
-        pass  # progress is already saved after every batch
+    except RateLimited as e:
+        print(f"stopped early: {e}")  # progress is already saved after every batch
     return {"requested": len(todo), "fetched": done, "remaining": len(todo) - done}
 
 
@@ -105,4 +121,7 @@ if __name__ == "__main__":
     root = Path(a.root)
     repos = (pl.concat([pl.read_parquet(f) for f in Path(a.snapshot).glob("*.parquet")])["repo"].unique().to_list()
              if a.snapshot else select_repos(root, a.min_events))
-    print(enrich(repos, root / "repo_meta/repo_meta.parquet", limit=a.limit))
+    r = enrich(repos, root / "repo_meta/repo_meta.parquet", limit=a.limit)
+    print(r)
+    if r["requested"] and not r["fetched"]:
+        raise SystemExit(NOTHING_FETCHED)
