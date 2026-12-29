@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import numpy as np
 from lightgbm import LGBMRanker
 
+from .neural import LightGCN, TwoTower
 from .rerank import owner_dedup
 from .retrieval import ALS, ItemKNN, Owner, Trending, _top
 
@@ -14,6 +15,7 @@ class Pipeline:
         self.repos, self.r2i = repos, {r: i for i, r in enumerate(repos)}
         self.quotas = quotas or {"item_knn": 1000, "trending": 100, "owner": 200}
         self.retrievers = [ItemKNN(), Trending(), Owner(repos)] + ([ALS()] if "als" in self.quotas else [])
+        self.retrievers += ([LightGCN()] if "lightgcn" in self.quotas else []) + ([TwoTower(repos)] if "two_tower" in self.quotas else [])
         self.ranker = None
         n = len(repos)  # repo metadata (see set_meta); zeros/empty when not enriched
         self.lang, self.topics, self.age, self.has_meta = np.full(n, -1), [frozenset()] * n, np.zeros(n), np.zeros(n)
@@ -77,7 +79,8 @@ class Pipeline:
             raise ValueError("no ranker training groups")
         # Small, regularised trees: with about 1,400 training users, LightGBM's default tree size overfits
         # (12-2026 validation week NDCG@10: 0.122 with 31 leaves and min_child_samples=5, 0.131 with these).
-        self.ranker = LGBMRanker(objective="lambdarank", n_estimators=100, num_leaves=7, min_child_samples=500,
+        # 200 trees, not 100: 0.118 vs 0.115 on the validation week before 2026-12-21 (100 underfits).
+        self.ranker = LGBMRanker(objective="lambdarank", n_estimators=200, num_leaves=7, min_child_samples=500,
                                   learning_rate=0.05, reg_lambda=10, verbose=-1,
                                   random_state=0, deterministic=True, force_row_wise=True)
         self.ranker.fit(np.vstack(Xs), ys, group=groups)

@@ -21,7 +21,7 @@
 | Repo 結構 | `pipelines/`、`training/`、`configs/` | 扁平的 `ghrec/` 套件 |
 | 互動訊號 | star、fork、issue、PR | 另含留言與 review |
 | 服務執行環境 | 容器服務（Cloud Run）+ Redis | Lambda（同一個映像，經 Lambda Web Adapter）+ HTTP API + CloudFront；快取、限流、star 清單放 DynamoDB。閒置後第一次請求約 5 秒。本文以下提到線上的 Redis，實際都是 DynamoDB；`REDIS_URL` 仍可用於自架 |
-| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 由 `--als N` 開啟，每週重訓用 200 |
+| 召回 | LightGCN、雙塔、ItemKNN、趨勢 | ItemKNN、趨勢、同擁有者；ALS 由 `--als N` 開啟，每週重訓用 200；LightGCN、雙塔已實作，預設關閉（管線無顯著進步，見 12-28 日誌） |
 | 重排 | 四條規則 | 只有 `owner_dedup`；看過的 repo 在召回時排除 |
 | Eval gate | 延遲、記憶體、分群、成本、NDCG | p99、須勝過 ItemKNN、須勝過 champion 的 NDCG@10、新使用者與新 repo 分群相對 champion 不得有超過 2% 且統計顯著的退步 |
 | 前端與驗證 | 無前端；匿名 session ID 由瀏覽器產生（cookie） | 新增 `web/` 簡易 React 前端；session 改由伺服器簽發 JWT（httpOnly cookie），session ID 一律取自 token；身分有兩種：匿名（不需登入）與 GitHub 登入（OAuth，GitHub 登入由選做改為必做）。**已實作於 `service/auth.py` 與 `web/`；GitHub OAuth 尚未用真的 OAuth App 驗證** |
@@ -178,8 +178,8 @@ pipeline:
 | 同擁有者 | 歷史中 repo 擁有者的其他 repo | CPU |
 | ItemKNN（共同 star） | 強 baseline | CPU |
 | ALS | 經典協同過濾 | CPU |
-| LightGCN（未實作） | 圖協同過濾，百萬規模採鄰居抽樣 | GPU |
-| 雙塔（未實作） | 冷啟動主力：語言、topics、README 向量；in-batch negatives + logQ 修正 | GPU |
+| LightGCN（`--lightgcn N`，預設關閉） | 圖協同過濾；百萬規模要改鄰居抽樣 | CPU（目前規模） |
+| 雙塔（`--two-tower N`，預設關閉） | 語言、topics、描述、README 的 TF-IDF 降維向量；抽樣 softmax + logQ 修正 | CPU（目前規模） |
 
 **精排**
 
@@ -468,7 +468,7 @@ pipeline:
 - [ ] 統一介面與設定檔組裝
 - [x] 分階段評估與分群指標
 - [x] 趨勢、ItemKNN、ALS
-- [ ] 雙塔與 LightGCN（鄰居抽樣），SageMaker training job 與 checkpoint
+- [ ] 雙塔與 LightGCN（鄰居抽樣），SageMaker training job 與 checkpoint（兩個模型已完成，在 CPU 訓練；鄰居抽樣與 SageMaker 未做）
 - [x] 精排訓練資料生成與 LightGBM LambdaMART
 - [ ] 重排規則（只有 `owner_dedup` 與排除歷史 repo）
 - [ ] 比較報告：品質、延遲、訓練成本（開發日誌有品質與 p99，沒有訓練成本）

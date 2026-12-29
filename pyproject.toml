@@ -8,7 +8,8 @@ dependencies = ["numpy", "scipy", "polars", "pyarrow", "duckdb", "lightgbm", "sc
 service = ["fastapi", "uvicorn", "redis", "orjson", "pyjwt", "httpx"]
 aws = ["boto3"]
 mlflow = ["mlflow-skinny"]
-dev = ["pytest", "httpx", "pyjwt", "fastapi", "redis", "mlflow-skinny"]
+neural = ["torch"]
+dev = ["pytest", "httpx", "pyjwt", "fastapi", "redis", "mlflow-skinny", "torch"]
 
 [tool.setuptools.packages.find]
 include = ["ghrec*"]
