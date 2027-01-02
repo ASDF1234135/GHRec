@@ -33,6 +33,9 @@ def run(df: pl.DataFrame, T: datetime, artifacts: Path, prod_json: Path | None =
     chal = Pipeline(repos, quotas)
     if meta is not None:
         chal.set_meta(meta, T, asof=T - timedelta(days=spans[1]))  # ranker-segment start
+        for r in chal.retrievers:
+            if hasattr(r, "set_text"):  # shortcut: text may postdate the ranker segment, never the test week; use spans[1] once metadata goes back that far
+                r.set_text(meta, T - timedelta(days=spans[3]))
     chal.fit(seg["retr"], seg["rank"])
     hist = pl.concat([seg["retr"], seg["rank"], seg["valid"]])
     chal.refit(hist)  # ranker learned on retr->rank; serve with everything before the test week
@@ -87,6 +90,8 @@ if __name__ == "__main__":
     ap.add_argument("--k", default="5,10", help="k-core: min user, min repo interactions")
     ap.add_argument("--no-meta", action="store_true", help="ignore repo_meta.parquet (for A/B comparison)")
     ap.add_argument("--als", type=int, default=0, help="ALS candidate quota (0 = off)")
+    ap.add_argument("--lightgcn", type=int, default=0, help='LightGCN candidate quota (0 = off; needs pip install ".[neural]")')
+    ap.add_argument("--two-tower", type=int, default=0, help='two-tower candidate quota (0 = off; needs pip install ".[neural]")')
     ap.add_argument("--models-uri", help="where the caller uploads a promoted model; production.json then points to <uri>/<version>/champion.pkl")
     a = ap.parse_args()
     T = datetime.fromisoformat(a.T)
@@ -95,5 +100,5 @@ if __name__ == "__main__":
     df = synthetic(T) if a.synthetic else pl.read_parquet(f"{a.root}/raw_events/date=*/events.parquet")
     res = run(df, T, Path(a.artifacts), Path("deploy/production.json"), tuple(map(int, a.spans.split(","))),
               tuple(map(int, a.k.split(","))), Path("snapshots"), meta,
-              {"item_knn": 1000, "trending": 100, "owner": 200, **({"als": a.als} if a.als else {})}, a.models_uri)
+              {"item_knn": 1000, "trending": 100, "owner": 200, **{n: q for n, q in (("als", a.als), ("lightgcn", a.lightgcn), ("two_tower", a.two_tower)) if q}}, a.models_uri)
     print(json.dumps(res, indent=2))
