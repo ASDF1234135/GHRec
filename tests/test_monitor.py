@@ -1,9 +1,10 @@
+import io, json
 from datetime import date, datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import polars as pl
 import pytest
 
+from ghrec import monitor
 from ghrec.monitor import metric_data, model_age, psi, report
 
 DAY = date(2026, 12, 20)
@@ -51,8 +52,21 @@ def test_missing_history_skips_metrics(tmp_path):
     assert report(tmp_path)["drift_days"] == [3, 4] and report(tmp_path)["drift_score"] is None
 
 
-def test_model_age_uses_newest_champion():
-    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
-    obj = lambda key, days: SimpleNamespace(key=key, last_modified=now - timedelta(days=days))
-    assert model_age([], now) is None
-    assert model_age([obj("models/a/champion.pkl", 20), obj("models/b/champion.pkl", 3), obj("models/b/notes.txt", 1)], now) == 3
+def test_model_age_is_that_of_the_served_model(monkeypatch):
+    now, calls = datetime(2026, 12, 20, tzinfo=timezone.utc), []
+
+    def cold_start(url, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise OSError("503")
+        return io.StringIO(json.dumps({"artifact_time": "2026-12-17T00:00:00+00:00"}))
+
+    monkeypatch.setattr(monitor, "urlopen", cold_start)
+    assert model_age("https://s", now, wait=0) == 3 and calls == ["https://s/api/health"] * 2
+
+    def down(url, timeout):
+        raise OSError("down")
+
+    monkeypatch.setattr(monitor, "urlopen", down)
+    with pytest.raises(OSError):  # unknown must not look like a fresh model
+        model_age("https://s", now, wait=0)

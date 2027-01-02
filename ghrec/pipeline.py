@@ -19,6 +19,7 @@ class Pipeline:
         self.ranker = None
         n = len(repos)  # repo metadata (see set_meta); zeros/empty when not enriched
         self.lang, self.topics, self.age, self.has_meta = np.full(n, -1), [frozenset()] * n, np.zeros(n), np.zeros(n)
+        self.latest_lang = self.lang.copy()  # only filters /trending?language=; never a ranker feature, so it ignores `asof`
         self.lang_names = []  # lang code -> GitHub language name
 
     def set_meta(self, meta, T, asof=None):
@@ -30,8 +31,10 @@ class Pipeline:
             if i is None or r["created_at"] is None:
                 continue
             self.age[i], self.has_meta[i] = max(0, (T - r["created_at"]).days) / 365, 1
+            code = langs.setdefault(r["language"], len(langs)) if r["language"] else -1
+            self.latest_lang[i] = code
             if r["fetched_at"] <= asof:
-                self.lang[i] = langs.setdefault(r["language"], len(langs)) if r["language"] else -1
+                self.lang[i] = code
                 self.topics[i] = frozenset(r["topics"] or [])
         self.lang_names = list(langs)
 
@@ -95,7 +98,7 @@ class Pipeline:
 
     def trending_in(self, code: int, k=10) -> list[dict]:
         t = next(r for r in self.retrievers if r.name == "trending")
-        top = _top(np.where(self.lang == code, t.s, 0), (), self.quotas["trending"])  # filter before the quota cut
+        top = _top(np.where(self.latest_lang == code, t.s, 0), (), self.quotas["trending"])  # filter before the quota cut
         return self._rank({i: {"trending": (s, rank)} for rank, (i, s) in enumerate(top.items())}, set(), k)
 
     def similar(self, name: str, k=10) -> list[dict] | None:
@@ -131,5 +134,6 @@ class Pipeline:
         p.version = digest.hexdigest()[:12]  # content hash: same file, same version
         # files saved before these attributes existed
         p.lang_names = getattr(p, "lang_names", [])
+        p.latest_lang = getattr(p, "latest_lang", p.lang)
         p.built_at = getattr(p, "built_at", None) or datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).isoformat(timespec="seconds")
         return p

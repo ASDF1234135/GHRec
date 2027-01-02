@@ -89,7 +89,7 @@ def test_versions(client):
 
 def test_older_artifact_still_loads(client):
     old = build(with_meta=False)
-    del old.lang_names
+    del old.lang_names, old.latest_lang
     with client(old) as c:
         from service.app import app
         path = os.environ["MODEL_PATH"]

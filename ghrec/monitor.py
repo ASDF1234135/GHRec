@@ -1,9 +1,11 @@
 """Daily data and model health check, run after the job's last s3sync push:
 python -m ghrec.monitor --root data   -> <root>/reports/monitor/<latest day>.json
-With DATA_BUCKET set (the ECS job) it also uploads that report and publishes CloudWatch metrics (namespace GHRec, dimension Env)."""
-import argparse, json, os
+With DATA_BUCKET set (the ECS job) it also uploads that report and publishes CloudWatch metrics (namespace GHRec, dimension Env).
+The model age is that of the model the API at SITE_URL serves, not of the newest one in S3, which may still wait for its PR."""
+import argparse, json, os, time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.request import urlopen
 
 import numpy as np
 import polars as pl
@@ -71,10 +73,16 @@ def report(root: Path) -> dict | None:
     }
 
 
-def model_age(objects, now: datetime) -> float | None:
-    """Days since the newest models/<version>/champion.pkl was uploaded; None before the first one."""
-    times = [o.last_modified for o in objects if o.key.endswith("/champion.pkl")]
-    return (now - max(times)).total_seconds() / 86400 if times else None
+def model_age(site: str, now: datetime, tries=3, wait=15) -> float:
+    """Days since the model behind <site>/api/health was trained. Retries, because a cold start can outlast one request."""
+    for left in reversed(range(tries)):
+        try:
+            with urlopen(f"{site}/api/health", timeout=60) as r:
+                return (now - datetime.fromisoformat(json.load(r)["artifact_time"])).total_seconds() / 86400
+        except OSError:
+            if not left:
+                raise
+            time.sleep(wait)
 
 
 def metric_data(r: dict, env: str) -> list[dict]:
@@ -91,12 +99,16 @@ if __name__ == "__main__":
     r = report(root)
     if r is None:
         raise SystemExit("no events to monitor")  # non-zero, so the task-failed alert fires
+    failed = None
     key, bucket = f"reports/monitor/{r['date']}.json", os.environ.get("DATA_BUCKET")
     if bucket:
         import boto3  # imported here so local runs need no AWS SDK
 
         s3 = boto3.resource("s3").Bucket(bucket)
-        r["model_age_days"] = model_age(s3.objects.filter(Prefix="models/"), datetime.now(timezone.utc))
+        try:
+            r["model_age_days"] = model_age(os.environ["SITE_URL"], datetime.now(timezone.utc))
+        except Exception as e:  # publish the other metrics first, then fail below so the alert fires
+            failed = e
     text = json.dumps(r, indent=1)
     (root / key).parent.mkdir(parents=True, exist_ok=True)
     (root / key).write_text(text)
@@ -104,3 +116,5 @@ if __name__ == "__main__":
     if bucket:
         s3.put_object(Key=key, Body=text.encode(), ContentType="application/json")
         boto3.client("cloudwatch").put_metric_data(Namespace="GHRec", MetricData=metric_data(r, os.environ["GHREC_ENV"]))
+    if failed:
+        raise SystemExit(f"model age unknown: {failed!r}")
