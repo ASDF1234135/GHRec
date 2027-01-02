@@ -444,6 +444,7 @@ def test_metadata_is_as_of_the_cutoff():
     p.set_meta(meta, T, asof=datetime(2026, 6, 1))
     assert p.topics[0] == {"old"}                      # the later fetch (after asof) is ignored
     assert p.lang[1] == -1 and p.topics[1] == frozenset()  # fetched after asof: language/topics unknown
+    assert [p.lang_names[i] for i in p.latest_lang] == ["Rust", "C"]  # the /trending filter uses the latest fetch
     assert p.has_meta.tolist() == [1, 1] and p.age[1] > 6  # immutable created_at still gives age
 
 

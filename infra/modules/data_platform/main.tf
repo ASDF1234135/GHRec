@@ -172,6 +172,7 @@ resource "aws_ecs_task_definition" "daily" {
       { name = "DATA_BUCKET", value = aws_s3_bucket.data.bucket },
       { name = "DATA_ROOT", value = "/data" },
       { name = "GHREC_ENV", value = local.env },
+      { name = "SITE_URL", value = var.site_url },
     ]
     secrets = [{ name = "GITHUB_TOKEN", valueFrom = aws_secretsmanager_secret.github_token.arn }]
     logConfiguration = {

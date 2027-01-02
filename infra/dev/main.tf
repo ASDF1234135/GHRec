@@ -51,6 +51,7 @@ module "data_platform" {
   prefix                 = "ghrec-dev"
   image                  = var.image
   alert_email            = var.alert_email
+  site_url               = "https://${module.web.domain_name}"
   monthly_budget_usd     = 20
   retention_days         = 14
   daily_schedule_enabled = false

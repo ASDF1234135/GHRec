@@ -8,6 +8,11 @@ variable "image" {
   type        = string
 }
 
+variable "site_url" {
+  description = "Public site; the daily monitor reads the age of the live model from its /api/health"
+  type        = string
+}
+
 variable "alert_email" {
   description = "Receives job-failure alerts and budget alerts (confirm the SNS subscription email once)"
   type        = string
